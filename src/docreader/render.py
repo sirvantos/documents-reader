@@ -24,6 +24,7 @@ from docreader.fields import Result
 from docreader.fields import spec as field_spec
 from docreader.gold import GoldPath, LoadKind
 from docreader.quality import FLAG_NAMES, FLAG_ORDER
+from docreader.routing import RouteDecision
 from docreader.stages import STAGES, Stage, State
 
 if TYPE_CHECKING:
@@ -2271,3 +2272,74 @@ def render_table_text(answer: TableAnswer, list_rows: int) -> str:
         f"правила {p.checks_version}; сегодня {answer.today.isoformat()}",
     ]
     return "\n".join(lines) + "\n"
+
+
+# --- the route of `ask --auto` (feature 11, research R-5) ------------------------------------
+
+_ROUTE_WORD = {"table": "таблица", "text": "текст"}
+_ROUTE_NOTE_TEXT = {
+    "default_route": "Маршрут выбран по умолчанию; по таблице — docreader ask-table",
+    "not_a_count": ("Похоже на вопрос по таблице: ответ по тексту — не подсчёт по всем "
+                    "договорам (docreader ask-table)"),
+    "several_documents": "В вопросе несколько договоров — поиск не ограничен; укажите "
+                         "--document",
+    "passages_ignored": "--passages не применён: маршрут «таблица»",
+    "include_unreviewed_ignored": "--include-unreviewed не применён: маршрут «текст»",
+    "table_no_answer": "По тексту — docreader ask без --auto",
+}
+_TABLE_NO_ANSWER = ("refused", "clarify", "unsupported")
+
+
+def route_notes(
+    decision: RouteDecision,
+    *,
+    passages: int | None,
+    include_unreviewed: bool,
+    table_outcome: str | None,
+) -> list[str]:
+    """Note codes of a routed question, in the fixed order (tests/unit/test_routing_render.py)."""
+    notes: list[str] = []
+    if decision.second_part:
+        notes.append("second_part")
+    if decision.method == "default":
+        notes.append("default_route")
+    if decision.method == "document" and decision.counting_cue is not None:
+        notes.append("not_a_count")
+    if decision.several_documents:
+        notes.append("several_documents")
+    if decision.route == "table" and passages is not None:
+        notes.append("passages_ignored")
+    if decision.route == "text" and include_unreviewed:
+        notes.append("include_unreviewed_ignored")
+    if decision.route == "table" and table_outcome in _TABLE_NO_ANSWER:
+        notes.append("table_no_answer")
+    return notes
+
+
+def _route_basis(decision: RouteDecision) -> str:
+    if decision.method == "document":
+        source = "из вопроса" if decision.document_source == "question" else "из параметра"
+        return f"по договору {decision.document_id} {source}"
+    if decision.method == "default":
+        return "по умолчанию"
+    label = decision.label()
+    return f"по признакам ({label})" if label else "по признакам"
+
+
+def render_route_lines(decision: RouteDecision, notes: list[str]) -> list[str]:
+    """The route line, then one «! …» line per note; no word of the question."""
+    lines = [f"Маршрут: {_ROUTE_WORD[decision.route]} — {_route_basis(decision)}; "
+             f"признаки {decision.version}"]
+    for code in notes:
+        if code == "second_part":
+            other = "docreader ask" if decision.route == "table" else "docreader ask-table"
+            lines.append(f"! Вторая часть вопроса не выполнена — задайте её отдельно: {other}")
+        else:
+            lines.append(f"! {_ROUTE_NOTE_TEXT[code]}")
+    return lines
+
+
+def render_routed_json(decision: RouteDecision, notes: list[str], answer: dict) -> str:
+    """Text of `docreader ask --auto --json`: the route, the notes and the route's own JSON."""
+    return json.dumps({"route": decision.to_json(), "notes": notes, "answer": answer},
+                      ensure_ascii=False, indent=2)
