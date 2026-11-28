@@ -270,6 +270,16 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   `python -m tests.synthetic.record_table_answers` (synthetic questions only, no database; on the
   Mac, where the model runs); test fakes `ScriptedModel`, `RecordedModel` with
   `tests/recordings/10-table-answers/`.
+- `uv run docreader ask --auto "…" [--document ID] [--passages N] [--include-unreviewed] [--json]` —
+  the route chosen by cue words (feature 11, `routing.py`, version shown as «признаки 11.1»): «таблица»
+  runs as `ask-table`, «текст» as `ask`. No model takes part in the choice; only the models of the
+  chosen route are checked, and they stop with exit 2 here (`DOCREADER_FORBID_MODELS`). Nothing is
+  written to the database. On real contracts only the route line, the note lines (`! …`) and the
+  first line of the route's answer may be sent to the agent, never the rest and never `--json`.
+  `ask` without `--auto` prints a warning to stderr on count questions.
+  `scripts/quickstart_routing.py --table FILE --text FILE [--questions FILE]` measures the choice
+  (no model, no database); its summary `routing-b2-summary-….txt` may be sent, the question files
+  never.
 - `uv run docreader eval …` — evaluation set and results table (feature 02): `eval template`
   (CSV template of the gold fields); `eval review` (local review page in
   `$DOCREADER_DATA_DIR/eval/review-…/`, prefilled with the feature 05 values and the rules
