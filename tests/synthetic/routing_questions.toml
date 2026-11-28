@@ -1,0 +1,354 @@
+# Synthetic questions of the question routing (feature 11, T001; research R-2–R-4).
+# Fictional names only; the analyst's measurement sets live in the data folder, never here
+# (principle I). Each question: `text`, expected `route` (table | text), `method`
+# (cues | document | default), `group` (R-2 code; absent with `default`), and when they
+# apply: `second_part = true`, `counting_cue` (R-3 code), `document` (expected document id),
+# `document_param` (the --document given), `several_documents = true`, `error = true`
+# (UserError expected).
+
+# --- count_contracts -----------------------------------------------------------------
+[[question]]
+text = "Сколько договоров с подрядчиком ООО «Северный ветер»?"
+route = "table"
+method = "cues"
+group = "count_contracts"
+counting_cue = "count_contracts"
+
+[[question]]
+text = "Сколько у нас всего договоров?"
+route = "table"
+method = "cues"
+group = "count_contracts"
+counting_cue = "count_contracts"
+
+[[question]]
+text = "сколько документов было добавлено во втором квартале"
+route = "table"
+method = "cues"
+group = "count_contracts"
+counting_cue = "count_contracts"
+
+[[question]]
+text = "В скольких договорах предусмотрен аванс?"
+route = "table"
+method = "cues"
+group = "count_contracts"
+counting_cue = "count_contracts"
+
+[[question]]
+text = "Количество договоров дороже 2 миллионов"
+route = "table"
+method = "cues"
+group = "count_contracts"
+counting_cue = "count_contracts"
+
+[[question]]
+text = "Какое число контрактов заканчивается в этом году?"
+route = "table"
+method = "cues"
+group = "count_contracts"
+counting_cue = "count_contracts"
+
+[[question]]
+text = "Посчитай договоры с заказчиком АО «Лесная гавань»"
+route = "table"
+method = "cues"
+group = "count_contracts"
+counting_cue = "count_contracts"
+
+[[question]]
+text = "Сколько договоров подписал генеральный директор Иванов?"
+route = "table"
+method = "cues"
+group = "count_contracts"
+counting_cue = "count_contracts"
+
+[[question]]
+text = "СКОЛЬКО ДОГОВОРОВ С ЦЕНОЙ БОЛЬШЕ 15 МИЛЛИОНОВ?"
+route = "table"
+method = "cues"
+group = "count_contracts"
+counting_cue = "count_contracts"
+
+# --- list_contracts ------------------------------------------------------------------
+[[question]]
+text = "Какие договоры дороже миллиона с НДС?"
+route = "table"
+method = "cues"
+group = "list_contracts"
+counting_cue = "list_contracts"
+
+[[question]]
+text = "Какой договор с номером Р-17/2025?"
+route = "table"
+method = "cues"
+group = "list_contracts"
+counting_cue = "list_contracts"
+
+[[question]]
+text = "В каком договоре предусмотрен аванс?"
+route = "table"
+method = "cues"
+group = "list_contracts"
+counting_cue = "list_contracts"
+
+[[question]]
+text = "Покажи договор где номер «АБ-111»"
+route = "table"
+method = "cues"
+group = "list_contracts"
+counting_cue = "list_contracts"
+
+[[question]]
+text = "Найди договор № Р-17/2025"
+route = "table"
+method = "cues"
+group = "list_contracts"
+counting_cue = "list_contracts"
+
+[[question]]
+text = "Перечисли договоры, которые заканчиваются в следующем году"
+route = "table"
+method = "cues"
+group = "list_contracts"
+counting_cue = "list_contracts"
+
+[[question]]
+text = "Выведи все договоры с исполнителем ООО «Речной берег»"
+route = "table"
+method = "cues"
+group = "list_contracts"
+counting_cue = "list_contracts"
+
+[[question]]
+text = "Список договоров с заказчиком ООО «Тихая пристань»"
+route = "table"
+method = "cues"
+group = "list_contracts"
+counting_cue = "list_contracts"
+
+# --- any_contracts -------------------------------------------------------------------
+[[question]]
+text = "Есть ли договоры дороже 10 миллионов?"
+route = "table"
+method = "cues"
+group = "any_contracts"
+counting_cue = "any_contracts"
+
+[[question]]
+text = "Имеются ли у нас договоры с ООО «Зелёный мыс»?"
+route = "table"
+method = "cues"
+group = "any_contracts"
+counting_cue = "any_contracts"
+
+# --- contracts_filter ----------------------------------------------------------------
+[[question]]
+text = "Договоры с ценой больше 2 миллионов"
+route = "table"
+method = "cues"
+group = "contracts_filter"
+counting_cue = "contracts_filter"
+
+[[question]]
+text = "Договоры, которые заканчиваются до конца года"
+route = "table"
+method = "cues"
+group = "contracts_filter"
+counting_cue = "contracts_filter"
+
+# --- singular stays text (analyst, analyze U2) ----------------------------------------
+[[question]]
+text = "Договор с ООО «Северный ветер» предусматривает аванс?"
+route = "text"
+method = "cues"
+group = "existence"
+
+[[question]]
+text = "Перечисли условия договора поставки"
+route = "text"
+method = "cues"
+group = "content"
+
+[[question]]
+text = "Есть ли в договоре аванс?"
+route = "text"
+method = "cues"
+group = "existence"
+
+# --- words in another sense (US4) ----------------------------------------------------
+[[question]]
+text = "Сколько дней даётся на оплату?"
+route = "text"
+method = "cues"
+group = "content"
+
+[[question]]
+text = "Какие штрафы предусмотрены за просрочку?"
+route = "text"
+method = "cues"
+group = "content"
+
+[[question]]
+text = "Перечисли обязанности подрядчика"
+route = "text"
+method = "cues"
+group = "content"
+
+[[question]]
+text = "Какой срок оплаты?"
+route = "text"
+method = "cues"
+group = "content"
+
+# --- content and existence -----------------------------------------------------------
+[[question]]
+text = "Что сказано о неустойке?"
+route = "text"
+method = "cues"
+group = "content"
+
+[[question]]
+text = "Предусмотрен ли аванс?"
+route = "text"
+method = "cues"
+group = "existence"
+
+[[question]]
+text = "Кто подписал договор?"
+route = "text"
+method = "cues"
+group = "content"
+
+[[question]]
+text = "Когда истекает гарантийный срок?"
+route = "text"
+method = "cues"
+group = "content"
+
+[[question]]
+text = "Где указан порядок приёмки работ?"
+route = "text"
+method = "cues"
+group = "content"
+
+# --- both parts (FR-004) -------------------------------------------------------------
+[[question]]
+text = "Сколько договоров с ООО «Речной берег» и какой у них срок оплаты?"
+route = "table"
+method = "cues"
+group = "count_contracts"
+second_part = true
+counting_cue = "count_contracts"
+
+[[question]]
+text = "Какой срок оплаты? Сколько договоров с таким сроком?"
+route = "text"
+method = "cues"
+group = "content"
+second_part = true
+counting_cue = "count_contracts"
+
+[[question]]
+text = "Какие договоры дороже миллиона, а также что сказано в них о неустойке?"
+route = "table"
+method = "cues"
+group = "list_contracts"
+second_part = true
+counting_cue = "list_contracts"
+
+[[question]]
+text = "Где сказано, сколько договоров у нас с ООО «Тихая пристань»?"
+route = "table"
+method = "cues"
+group = "count_contracts"
+counting_cue = "count_contracts"
+
+[[question]]
+text = "Сколько договоров с ценой между 10 и 15 миллионами?"
+route = "table"
+method = "cues"
+group = "count_contracts"
+counting_cue = "count_contracts"
+
+# --- no cues (US2) -------------------------------------------------------------------
+[[question]]
+text = "Расскажи про договор с ООО «Зелёный мыс»"
+route = "text"
+method = "default"
+
+[[question]]
+text = "Неустойка за просрочку поставки"
+route = "text"
+method = "default"
+
+[[question]]
+text = "Погода в Москве завтра"
+route = "text"
+method = "default"
+
+# --- documents (FR-013, research R-4) ------------------------------------------------
+[[question]]
+text = "Какой срок оплаты в договоре D-0015?"
+route = "text"
+method = "document"
+group = "content"
+document = "D-0015"
+
+[[question]]
+text = "что сказано о неустойке в d-0007"
+route = "text"
+method = "document"
+group = "content"
+document = "D-0007"
+
+[[question]]
+text = "Что сказано об оплате в D-0003 и что в D-0003 об авансе?"
+route = "text"
+method = "document"
+group = "content"
+document = "D-0003"
+
+[[question]]
+text = "Сколько договоров, как D-0015, дороже миллиона?"
+route = "text"
+method = "document"
+group = "count_contracts"
+document = "D-0015"
+counting_cue = "count_contracts"
+
+[[question]]
+text = "Какой срок оплаты в договоре D-0015?"
+document_param = "D-0015"
+route = "text"
+method = "document"
+group = "content"
+document = "D-0015"
+
+[[question]]
+text = "Какой срок оплаты?"
+document_param = "d-15"
+route = "text"
+method = "document"
+group = "content"
+document = "D-0015"
+
+[[question]]
+text = "Чем отличаются сроки оплаты в D-0001 и D-0002?"
+route = "text"
+method = "cues"
+group = "content"
+several_documents = true
+
+[[question]]
+text = "Чем отличаются сроки оплаты в D-0001 и D-0002?"
+document_param = "D-0002"
+route = "text"
+method = "document"
+group = "content"
+document = "D-0002"
+
+[[question]]
+text = "Какой срок оплаты в договоре D-0015?"
+document_param = "D-0016"
+error = true
