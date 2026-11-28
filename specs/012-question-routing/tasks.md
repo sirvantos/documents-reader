@@ -125,8 +125,8 @@ P2), US5 (замер, P3). Правило выбора и синтетическ
 
 - [X] T013 [P] [sonnet] Documentation: `README.md` and `CLAUDE.md` «Commands» — `ask --auto` (what it does, the route line, notes; what may be sent to the agent: the route line and the first line of the route's answer, never the rest on real contracts), the warning of `ask` without `--auto`, `scripts/quickstart_routing.py` (its summary may be sent; the question files never); `docs/tech-context.md` — feature 11 in the language-model row (routing needs no model; the route's models only)
 - [X] T014 [opus] Output guard across `ask --auto` in `tests/integration/test_routing_output_guard.py` (every method, every note, both routes, text and `--json` error paths, the warning of `ask` without `--auto`): the route line, the note lines and stderr hold no question text or contract value; `scripts/check.sh` passes
-- [ ] T015 [analyst] Quickstart Б1–Б2 on the Mac: four commands of Б1 (route line and first answer line, warning yes/no); `quickstart_routing.py` on `table-10.toml` and `answers-09.toml` (mark content questions of the table set `route = "text"`); send the summary only
-- [ ] T016 [opus] Quickstart Б3: the item «Выбор маршрута (фича 11), замер …» in `docs/tech-context.md` (right routes by kind, errors, methods); a missed target is written down, not tuned; a systematic cue error → a T001 question and a failing test first, new `ROUTING_VERSION`
+- [X] T015 [analyst] Quickstart Б1–Б2 on the Mac: four commands of Б1 (route line and first answer line, warning yes/no); `quickstart_routing.py` on `table-10.toml` and `answers-09.toml` (mark content questions of the table set `route = "text"`); send the summary only
+- [X] T016 [opus] Quickstart Б3: the item «Выбор маршрута (фича 11), замер …» in `docs/tech-context.md` (right routes by kind, errors, methods); a missed target is written down, not tuned; a systematic cue error → a T001 question and a failing test first, new `ROUTING_VERSION`
 
 ---
 
