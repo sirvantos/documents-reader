@@ -29,6 +29,7 @@ from docreader import (
     recognition_eval,
     registry,
     review,
+    routing,
     search,
     table_answer,
     textview,
@@ -107,11 +108,14 @@ from docreader.render import (
     render_recognize_text,
     render_review_csv,
     render_review_text,
+    render_route_lines,
+    render_routed_json,
     render_search_text,
     render_show_text,
     render_table_json,
     render_table_text,
     render_verify_text,
+    route_notes,
 )
 from docreader.table_answer import TableOutcome
 
@@ -233,6 +237,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("question", metavar="ВОПРОС", help="вопрос о договорах")
     p.add_argument("--document", metavar="ID", help="ответить по одному договору (D-0015)")
     p.add_argument("--passages", type=int, metavar="N", help="сколько отрывков дать модели")
+    p.add_argument(
+        "--auto", action="store_true", help="выбрать маршрут сам: таблица или текст (фича 11)"
+    )
+    p.add_argument(
+        "--include-unreviewed",
+        action="store_true",
+        help="только с --auto: для маршрута «таблица»",
+    )
     p.add_argument("--json", action="store_true", help="вывод в формате JSON")
 
     p = sub.add_parser("ask-table", help="ответить на вопрос по таблице действующих значений полей")
@@ -749,10 +761,51 @@ def _cmd_passage(args: argparse.Namespace, settings: Settings, conn: psycopg.Con
     return 0
 
 
-def _cmd_ask(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
+def _check_passages(args: argparse.Namespace, settings: Settings) -> None:
     limit = settings.search.rerank_candidates
     if args.passages is not None and not 1 <= args.passages <= limit:
         raise UserError(f"--passages: целое от 1 до {limit}")
+
+
+def _text_exit(result: answer.Answer) -> int:
+    return 1 if result.outcome == AnswerOutcome.FAILED else 0
+
+
+def _table_exit(result: table_answer.TableAnswer) -> int:
+    """The `ask-table` stderr message and exit code of a rejected or failed answer."""
+    if result.outcome is TableOutcome.REJECTED:
+        print(f"Запрос модели недопустим: {result.reason}", file=sys.stderr)
+        return 1
+    if result.outcome is TableOutcome.FAILED:
+        print(f"Ошибка ответа модели: {result.reason}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _print_table_answer(
+    result: table_answer.TableAnswer, settings: Settings, as_json: bool
+) -> int:
+    if as_json:
+        print(render_table_json(result))
+    elif result.outcome not in (TableOutcome.REJECTED, TableOutcome.FAILED):
+        print(render_table_text(result, settings.table.list_rows), end="")
+    return _table_exit(result)
+
+
+_COUNTING_WARNING = (
+    "Предупреждение: вопрос похож на подсчёт договоров — ответ по тексту не считает договоры "
+    "по всему набору; по таблице: docreader ask --auto или docreader ask-table"
+)
+
+
+def _cmd_ask(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
+    if args.auto:
+        return _cmd_ask_auto(args, settings, conn)
+    if args.include_unreviewed:
+        raise UserError("--include-unreviewed — только с --auto; по таблице — docreader ask-table")
+    _check_passages(args, settings)
+    if routing.counting_cue(args.question) is not None:  # feature 11, research R-6
+        print(_COUNTING_WARNING, file=sys.stderr)
     result = answer.ask(
         conn,
         settings,
@@ -764,24 +817,55 @@ def _cmd_ask(args: argparse.Namespace, settings: Settings, conn: psycopg.Connect
         print(render_answer_json(result))
     else:
         print(render_answer_text(result), end="")
-    return 1 if result.outcome == AnswerOutcome.FAILED else 0
+    return _text_exit(result)
+
+
+def _cmd_ask_auto(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
+    """`ask --auto`: the route by cue words, then the output of that route (feature 11)."""
+    if not args.question.strip():
+        raise UserError("Пустой вопрос — введите вопрос о договорах")
+    _check_passages(args, settings)
+    decision = routing.choose_route(args.question, args.document)
+    table_result: table_answer.TableAnswer | None = None
+    text_result: answer.Answer | None = None
+    if decision.route == "table":
+        table_result = table_answer.ask_table(
+            conn, settings, args.question, include_unreviewed=args.include_unreviewed
+        )
+    else:
+        text_result = answer.ask(
+            conn,
+            settings,
+            args.question,
+            document_id=decision.document_id,
+            passages=args.passages,
+        )
+    notes = route_notes(
+        decision,
+        passages=args.passages,
+        include_unreviewed=args.include_unreviewed,
+        table_outcome=table_result.outcome.value if table_result else None,
+    )
+    if table_result is not None:
+        if args.json:
+            print(render_routed_json(decision, notes, table_result.to_json()))
+            return _table_exit(table_result)
+        print("\n".join(render_route_lines(decision, notes)), end="\n\n")
+        return _print_table_answer(table_result, settings, False)
+    assert text_result is not None  # one of the two routes ran
+    if args.json:
+        print(render_routed_json(decision, notes, text_result.to_json()))
+    else:
+        print("\n".join(render_route_lines(decision, notes)), end="\n\n")
+        print(render_answer_text(text_result), end="")
+    return _text_exit(text_result)
 
 
 def _cmd_ask_table(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
     result = table_answer.ask_table(
         conn, settings, args.question, include_unreviewed=args.include_unreviewed
     )
-    if args.json:
-        print(render_table_json(result))
-    elif result.outcome not in (TableOutcome.REJECTED, TableOutcome.FAILED):
-        print(render_table_text(result, settings.table.list_rows), end="")
-    if result.outcome is TableOutcome.REJECTED:
-        print(f"Запрос модели недопустим: {result.reason}", file=sys.stderr)
-        return 1
-    if result.outcome is TableOutcome.FAILED:
-        print(f"Ошибка ответа модели: {result.reason}", file=sys.stderr)
-        return 1
-    return 0
+    return _print_table_answer(result, settings, args.json)
 
 
 def _cmd_search(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
