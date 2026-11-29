@@ -74,7 +74,7 @@ FR-001–FR-003 — отсекающие (уточнение 2026-11-29): Chainl
 ## R-4. Сборка данных без библиотеки экрана
 
 **Decision**: модуль `screenview.py` без импорта Gradio: `ServiceStatus`,
-`service_statuses(settings, transports=None)`, `AreaView`, `ScreenView`, `build_screen_view(...)`
+`service_statuses(settings)`, `AreaView`, `ScreenView`, `build_screen_view(...)`
 (data-model.md); `ScreenSettings` — в `config.py` рядом с остальными разделами.
 Модуль `screen.py` — единственный, кто импортирует Gradio: переменные R-2, раскладка,
 привязка событий, запуск (одна функция `launch_local` с параметрами R-2). Соединение

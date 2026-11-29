@@ -38,7 +38,7 @@ from docreader.answer_check import AnswerOutcome
 from docreader.check_queue import build_queue, load_answers
 from docreader.checks import run_checks, summarize
 from docreader.config import Settings, load_settings
-from docreader.errors import DocreaderError, UserError
+from docreader.errors import DocreaderError, EnvironmentProblem, UserError
 from docreader.gold import GoldFileError
 from docreader.ids import format_document_id, parse_clause_id, parse_document_id
 from docreader.intake import run_intake
@@ -225,6 +225,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("passage", help="показать один отрывок")
     p.add_argument("id", metavar="ID", help="идентификатор пункта, например D-0001/5.2")
     p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+
+    p = sub.add_parser("ui", help="запустить веб-экран на этой машине")
+    p.add_argument("--port", type=int, metavar="N", help="порт экрана (по умолчанию [screen] port)")
+    p.add_argument("--open", action="store_true", help="открыть экран в браузере")
 
     p = sub.add_parser("search", help="найти отрывки по словам и по смыслу")
     p.add_argument("query", metavar="ЗАПРОС", help="слова для поиска")
@@ -1191,7 +1195,23 @@ _EVAL_HANDLERS: dict[str, _Handler] = {
     "questions": _cmd_eval_questions,
 }
 
+def _cmd_ui(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
+    from docreader import screen  # lazy: Gradio is imported only by this command
+
+    port = args.port if args.port is not None else settings.screen.port
+    if not 1024 <= port <= 65535:
+        raise UserError("Порт должен быть от 1024 до 65535")
+    if not screen.port_free(port):
+        raise EnvironmentProblem(
+            f"Порт {port} занят — укажите другой: docreader ui --port N "
+            "или [screen] port в settings.toml"
+        )
+    screen.run(settings, port, args.open)
+    return 0
+
+
 _HANDLERS: dict[str, _Handler] = {
+    "ui": _cmd_ui,
     "migrate": _cmd_migrate,
     "add": _cmd_add,
     "list": _cmd_list,
