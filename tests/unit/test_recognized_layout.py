@@ -188,3 +188,44 @@ def test_a_lone_bar_before_a_digit_group_is_read_as_one() -> None:
     # analyst's measurement, record 21: Tesseract read the leading «1» of an amount as «|»
     result = layout([frag("Цена составляет — | 047 208 рублей", 50, 700, 300)])
     assert [ln.text for ln in result.lines] == ["Цена составляет — 1 047 208 рублей"]
+
+
+# --- a page turned by recognition (feature 12b, found by T008; turn = page_recognition.turn)
+
+
+def _turned_page(turn: int) -> list[dict]:
+    """Three upright lines of a portrait page, stored as recognition stores them for a
+    landscape PDF page (842×595, no /Rotate) whose picture lies sideways: the render was
+    turned clockwise by `turn` before recognition, the boxes went back to PDF space."""
+    from docreader.ocr import image_box_to_pdf
+
+    upright = [("Первая строка пункта", 100), ("Вторая строка пункта", 130),
+               ("Третья строка пункта", 160)]
+    stored = []
+    for i, (text, top) in enumerate(upright):
+        box = image_box_to_pdf(
+            (72, top, 300, top + 12), scale=1.0, turn=turn, rotation=0, crop=(0, 0, H, W)
+        )
+        stored.append({"i": i, "text": text, "bbox": list(box), "confidence": 0.9})
+    return stored
+
+
+def test_lines_of_a_page_turned_by_recognition_stay_apart() -> None:
+    for turn in (90, 270):
+        stored = _turned_page(turn)
+        result = lines_from_recognized(
+            list(reversed(stored)), rotation=0, width=H, height=W, settings=SETTINGS, turn=turn
+        )
+        assert [ln.text for ln in result.lines] == [s["text"] for s in stored], turn
+        for line, item in zip(result.lines, stored, strict=True):
+            assert line.bbox == tuple(item["bbox"])  # stored in unrotated PDF space
+
+
+def test_turn_zero_is_the_old_layout() -> None:
+    lines = [frag("первая", 50, 700, 120), frag("вторая", 50, 650, 120)]
+    stored = [{"i": i, **ln} for i, ln in enumerate(lines)]
+    plain = lines_from_recognized(stored, rotation=0, width=W, height=H, settings=SETTINGS)
+    zero = lines_from_recognized(
+        stored, rotation=0, width=W, height=H, settings=SETTINGS, turn=0
+    )
+    assert [(ln.text, ln.bbox) for ln in plain.lines] == [(ln.text, ln.bbox) for ln in zero.lines]

@@ -648,16 +648,23 @@ def lines_from_recognized(
     height: float,
     settings: ReadingSettings,
     continues_columns: bool = False,
+    turn: int = 0,
 ) -> PageLayout:
     """Stored recognition lines (`text`, `bbox` in unrotated PDF space, `confidence`)
     → lines in reading order, the same column rules as PDF text (R-7). No rules are
     read from a scan, so there are no tables.
+
+    `turn` is `page_recognition.turn`: the clockwise turn recognition gave the rendered
+    page to read it upright. Lines are grouped and ordered on the upright page — /Rotate
+    and the turn together — so the lines of a picture lying sideways are not merged
+    side by side (found by feature 12b). `display_bbox` is a box of that upright page.
     """
+    upright = (rotation + turn) % 360
 
     def to_pdf(box: Box) -> Box:
-        return _map_box(box, lambda x, y: pdf_point(x, y, rotation, width, height))
+        return _map_box(box, lambda x, y: pdf_point(x, y, upright, width, height))
 
-    disp_h = width if rotation in (90, 270) else height
+    disp_h = width if upright in (90, 270) else height
     segments: list[Segment] = []
     for item in lines:
         text = _line_text(fix_recognized(_collapse_spaces(item["text"])))
@@ -666,7 +673,7 @@ def lines_from_recognized(
         left, bottom, right, top = item["bbox"]
         box = _map_box(
             (left, bottom, right, top),
-            lambda x, y: display_point(x, y, rotation, width, height),
+            lambda x, y: display_point(x, y, upright, width, height),
         )
         segments.append(Segment(text, box, confidence=item.get("confidence")))
     display_lines = _group_lines(segments)
