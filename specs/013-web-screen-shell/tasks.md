@@ -109,7 +109,7 @@ US1 + US2 (минимальная версия файла фичи).
 
 - [X] T011 [P] [sonnet] Docs: command `docreader ui [--port N] [--open]` in `README.md` (table of commands and «С чего начать»: last step — экран), in `CLAUDE.md` «Commands» (what it needs; on this server it runs with `DOCREADER_FORBID_MODELS`, only synthetic data and `docreader_demo`; its terminal output — the address only — may be sent to the agent, the page with real contracts never), `[screen] port` in the settings description of `docs/tech-context.md`; the README line «Ещё не сделан веб-экран» changed to «веб-экран: каркас (12a), области — 12b–12g»
 - [X] T012 [opus] Run quickstart А1–А6 on this server (throwaway data dir, `docreader_demo`, `DOCREADER_FORBID_MODELS=1`), fix what fails test-first; record the results (да/нет per item) in `specs/013-web-screen-shell/quickstart.md`, section «Итоги А»; `scripts/check.sh` and `docker compose run --rm tests` pass
-- [ ] T013 [analyst] Quickstart Б1–Б5 on the Mac; the agent records the answers (да/нет, time Б1, column ratio) in `docs/tech-context.md`, row «Экран для аналитика»; if the analyst asks for another column ratio, the `scale` values in `src/docreader/screen.py` are changed (`[sonnet]`) and Б1 is repeated
+- [X] T013 [analyst] Quickstart Б1–Б5 on the Mac; the agent records the answers (да/нет, time Б1, column ratio) in `docs/tech-context.md`, row «Экран для аналитика»; if the analyst asks for another column ratio, the `scale` values in `src/docreader/screen.py` are changed (`[sonnet]`) and Б1 is repeated
 
 ---
 
