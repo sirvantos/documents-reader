@@ -13,6 +13,7 @@ dependencies = [
     "openai>=3.3.0",
     "pydantic>=2.14.4",
     "httpx2>=2.16.2",
+    "gradio==6.32.0",
 ]
 
 [project.scripts]

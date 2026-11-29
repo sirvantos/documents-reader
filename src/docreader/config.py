@@ -182,6 +182,16 @@ class CheckSettings:
 
 
 @dataclass(frozen=True)
+class ScreenSettings:
+    """Values of the [screen] section (feature 12a, research R-3).
+
+    The address is not configurable: the screen listens on 127.0.0.1 only.
+    """
+
+    port: int = 8090  # 8080–8082 are the model servers
+
+
+@dataclass(frozen=True)
 class Settings:
     data_dir: Path
     database_url: str
@@ -198,6 +208,7 @@ class Settings:
     answer: AnswerSettings = field(default_factory=AnswerSettings)
     table: TableSettings = field(default_factory=TableSettings)
     checks: CheckSettings = field(default_factory=CheckSettings)
+    screen: ScreenSettings = field(default_factory=ScreenSettings)
 
     @property
     def originals_dir(self) -> Path:
@@ -509,6 +520,11 @@ _SCHEMA["checks"] = {
     "end_date_min": ("end_date_min", str, _is_iso_date, "дата в формате ГГГГ-ММ-ДД"),
     "end_date_max": ("end_date_max", str, _is_iso_date, "дата в формате ГГГГ-ММ-ДД"),
 }
+_SCHEMA["screen"] = {
+    # Keys of [screen] map one-to-one to ScreenSettings fields (feature 12a, research R-3).
+    # No host key on purpose: the screen always listens on 127.0.0.1.
+    "port": ("port", int, lambda v: 1024 <= v <= 65535, "целое от 1024 до 65535"),
+}
 READING_TABLE = "reading"
 RECOGNITION_TABLE = "recognition"
 STRUCTURE_TABLE = "structure"
@@ -519,6 +535,7 @@ RERANKER_TABLE = "reranker"
 ANSWER_TABLE = "answer"
 TABLE_TABLE = "table"
 CHECKS_TABLE = "checks"
+SCREEN_TABLE = "screen"
 
 
 def _type_matches(kind: type, value: Any) -> bool:
@@ -558,6 +575,7 @@ def _read_settings_file(data_dir: Path) -> dict:
     answer_values: dict = {}
     table_values: dict = {}
     checks_values: dict = {}
+    screen_values: dict = {}
     for table, entries in doc.items():
         if table not in _SCHEMA:
             raise bad(f"неизвестный раздел [{table}]")
@@ -583,6 +601,8 @@ def _read_settings_file(data_dir: Path) -> dict:
             target = table_values
         elif table == CHECKS_TABLE:
             target = checks_values
+        elif table == SCREEN_TABLE:
+            target = screen_values
         else:
             target = values
         for key, value in entries.items():
@@ -636,4 +656,6 @@ def _read_settings_file(data_dir: Path) -> dict:
                 f"checks.end_date_max ({checks.end_date_max})"
             )
         values["checks"] = checks
+    if SCREEN_TABLE in doc:
+        values["screen"] = ScreenSettings(**screen_values)
     return values

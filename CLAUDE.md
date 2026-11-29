@@ -300,5 +300,12 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   (counts, ids, field, rule and status names, reasons) may be sent to the agent; the queue
   page, `cards.json`, the answers file and the report review CSV hold contract values and are
   never sent. Settings in `[checks]`: `vat_rate`, `end_date_min`, `end_date_max`.
+- `uv run docreader ui [--port N] [--open]` — the local web screen (feature 12a) on Gradio 6.32.0,
+  only on 127.0.0.1 (no address setting), port from `[screen] port` in `settings.toml` (default
+  8090) or `--port`. It writes nothing to the database. On this server it may run only with a
+  throwaway data dir and the `docreader_demo` database, with `DOCREADER_FORBID_MODELS=1` (the
+  questions area then says the models are not started here; no model is called). Its terminal
+  output (the address line only) may be sent to the agent; the page itself shows contract data,
+  so with real contracts it is never sent or screenshotted to the agent.
 - On this dev server, manual CLI runs use a throwaway data dir and database
   (`docreader_demo`), never `~/docreader-data` or the `docreader` database (see tasks T050).
