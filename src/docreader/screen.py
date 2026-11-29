@@ -309,7 +309,8 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                         label="Цитата", placeholder="текст цитаты или #1234-1302", scale=3
                     )
                 with gr.Row():
-                    page_number = gr.Number(label="Страница", precision=0, minimum=1, scale=1)
+                    # no `minimum`: an empty field comes as 0 and the handler reads it as no page
+                    page_number = gr.Number(label="Страница", precision=0, scale=1)
                     show_button = gr.Button("Показать", variant="primary", scale=1)
                     prev_button = gr.Button("◀", scale=0)
                     next_button = gr.Button("▶", scale=0)

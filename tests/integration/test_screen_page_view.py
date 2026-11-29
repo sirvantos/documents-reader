@@ -178,3 +178,31 @@ def test_page_field_jumps_and_keeps_the_quote(db, settings, contract) -> None:  
     stepped = screen.page_step(settings, PORT, jumped.state, +1)
     assert stepped.page == 3 and stepped.state.request.quote == opened.state.request.quote
     assert screen.page_go(settings, PORT, opened.state, None).page == 1
+
+
+def test_page_field_has_no_bound_that_rejects_an_empty_field(
+    cli_env: Callable[[str], None], database_url: str, start_ui
+) -> None:
+    """An empty «Страница» reaches the handler as 0; a Gradio `minimum` would reject it
+    before the handler with a traceback (quickstart Б4 on the Mac, 2026-11-30)."""
+    import json
+
+    cli_env(database_url)
+    run = start_ui()
+    wait_ready(run)
+    try:
+        status, body = get(run.url + "/config")
+    finally:
+        assert run.stop() == 0
+    assert status == 200
+    numbers = [
+        c for c in json.loads(body)["components"]
+        if c.get("type") == "number" and c.get("props", {}).get("label") == "Страница"
+    ]
+    assert len(numbers) == 1
+    assert numbers[0]["props"].get("minimum") is None
+
+
+def test_empty_page_field_means_no_page(settings, contract) -> None:
+    area = show(settings, contract, "", 0)
+    assert area.page == 1 and area.image is not None
