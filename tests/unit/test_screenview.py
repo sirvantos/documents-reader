@@ -51,6 +51,8 @@ def test_with_documents_areas_are_placeholders_naming_their_feature() -> None:
     view = build_screen_view(3, [])
     assert view.documents == 3
     for a in view.areas:
+        if a.area == "page":  # built in 12b: see test_page_area_is_ready_with_documents
+            continue
         assert a.state == "placeholder", a.area
         assert a.feature in a.message, a.area
         assert ADD_HINT not in a.message, a.area
@@ -205,3 +207,9 @@ def test_questions_area_names_missing_services() -> None:
     assert SERVICE_NAMES["embedding"] not in q.message
     for name in ("documents", "fields", "page"):
         assert with_docs[name] == _areas(build_screen_view(2, []))[name]
+
+
+def test_page_area_is_ready_with_documents() -> None:  # feature 12b
+    page = _areas(build_screen_view(3, []))["page"]
+    assert page.state == "ready"
+    assert "D-0001" in page.message and "#1234-1302" in page.message

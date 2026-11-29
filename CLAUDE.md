@@ -290,7 +290,11 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   for anything but `eval search`. The terminal output of every `eval` command (numbers, ids,
   field names, outcomes, paths) may be sent to the agent; the files it writes (templates, the
   review page and its answers, review files, generated questions, exports) hold contract
-  values and are never sent.
+  values and are never sent. `eval highlight pick|load` (feature 12b, SC-003): `pick` writes
+  a file of quotes of found field values; the analyst opens each on the screen (`ui`) and
+  marks «верно»/«неверно» in the file; `load` records the shares in stage `highlight`. The
+  terminal output (numbers, ids, field names, paths) may be sent to the agent; the marks file
+  `eval/highlight-….csv` is never sent.
 - `uv run docreader check [ID…] [--all] [--again]` — rule checks and statuses of the six prototype
   fields of extracted contracts (feature 06); no model runs. `check summary` (counts of
   statuses per field); `check queue` (local queue page in `$DOCREADER_DATA_DIR/checks/queue-…/`,
@@ -306,6 +310,9 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   throwaway data dir and the `docreader_demo` database, with `DOCREADER_FORBID_MODELS=1` (the
   questions area then says the models are not started here; no model is called). Its terminal
   output (the address line only) may be sent to the agent; the page itself shows contract data,
-  so with real contracts it is never sent or screenshotted to the agent.
+  so with real contracts it is never sent or screenshotted to the agent. The right column now
+  shows contract pages with the quote highlighted (feature 12b): the page image is contract
+  text too, so with real contracts it is never sent or screenshotted to the agent (the address
+  line still may be).
 - On this dev server, manual CLI runs use a throwaway data dir and database
   (`docreader_demo`), never `~/docreader-data` or the `docreader` database (see tasks T050).

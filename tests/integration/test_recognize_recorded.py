@@ -130,6 +130,18 @@ def test_two_columns_are_read_left_then_right(cli, db, tmp_path, use_engine) -> 
     assert "left" not in columns[first_right:], columns
 
 
+def test_page_turned_90_is_read_line_by_line(cli, db, tmp_path, use_engine) -> None:
+    """Reading lays out recognised lines of a turned page upright (found by 12b T008)."""
+    doc, pdf = recognised(cli, db, tmp_path, use_engine, "rotated_90")
+    assert [r["turn"] for r in rows(db, doc)] in ([90], [270])
+    truth = truth_of(pdf)["pages"][0]["lines"]
+    got = lines_of(db, doc, 1)
+    assert len(got) >= len(truth) - 1, [g["text"] for g in got]
+    expected = "\n".join(line["text"] for line in truth)
+    accuracy = char_accuracy(expected, "\n".join(line["text"] for line in got))
+    assert accuracy >= 0.9, f"{accuracy:.3f}"
+
+
 def test_rotated_page_is_turned_back(cli, db, tmp_path, use_engine) -> None:
     doc, _ = recognised(cli, db, tmp_path, use_engine, "rotated_180")
     assert [r["turn"] for r in rows(db, doc)] == [180]

@@ -26,7 +26,7 @@ from docreader.errors import UserError
 from docreader.fields import FIELD_NAMES
 from docreader.gold import REVIEW_PATHS, GoldPath, GoldState
 from docreader.ids import format_clause_id, format_document_id, parse_document_id
-from docreader.pageimage import line_boxes, quote_lines, render_page
+from docreader.pageimage import DPI, line_boxes, quote_lines, render_page
 from docreader.pdfpages import open_pdf
 from docreader.questions import TEMPLATES
 from docreader.ranking import PassageKey, bm25
@@ -198,7 +198,6 @@ def build_cards(
 
 # --- the build: values from the database, places, images, files ---------------------------
 
-DPI = 110
 PLACES = 3
 MAX_IMAGES = 3  # pages of one quote shown on a card
 

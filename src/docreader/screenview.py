@@ -30,6 +30,7 @@ class AreaState(StrEnum):
     PLACEHOLDER = "placeholder"
     NO_DATA = "no_data"
     SERVICES_MISSING = "services_missing"
+    READY = "ready"  # the area works (12b: the page view)
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,11 @@ _AREAS = (
     ("page", "Просмотр страницы", "12b"),
 )
 _NO_DATA_MESSAGE = "Данных пока нет — добавьте договоры: docreader add ПАПКА"
+PAGE_HINT = (
+    "Введите номер документа (например D-0001) и, если нужно, цитату: её текст"
+    " или диапазон вида #1234-1302."
+)
+_READY = {"page": PAGE_HINT}  # areas already built, with what they say before any input
 
 
 def _probe(service: str, load: Callable[[], Any]) -> ServiceStatus:
@@ -127,6 +133,8 @@ def build_screen_view(documents: int, statuses: list[ServiceStatus]) -> ScreenVi
             state, message = _questions_area(statuses)
         elif documents == 0:
             state, message = AreaState.NO_DATA, _NO_DATA_MESSAGE
+        elif area in _READY:
+            state, message = AreaState.READY, _READY[area]
         else:
             state, message = AreaState.PLACEHOLDER, f"Появится в фиче {feature}"
         areas.append(AreaView(area, title, state, message, feature))

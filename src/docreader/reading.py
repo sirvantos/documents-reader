@@ -78,6 +78,7 @@ class StoredRecognition:
     ink_share: float | None
     orientation_unknown: bool
     error: str | None
+    turn: int = 0  # clockwise turn recognition gave the page (page_recognition.turn)
 
 
 WordCheck = Callable[[str], bool]
@@ -136,13 +137,13 @@ def _page_infos(conn: psycopg.Connection, doc_id: str) -> list[PageInfo]:
 
 def _load_recognitions(conn: psycopg.Connection, doc_id: str) -> dict[int, StoredRecognition]:
     rows = conn.execute(
-        "SELECT page_number, lines, quality, ink_share, orientation_unknown, error"
+        "SELECT page_number, lines, quality, ink_share, orientation_unknown, error, turn"
         " FROM page_recognition WHERE document_id = %s",
         (doc_id,),
     ).fetchall()
     return {
-        n: StoredRecognition(lines, quality, ink, orientation_unknown, error)
-        for n, lines, quality, ink, orientation_unknown, error in rows
+        n: StoredRecognition(lines, quality, ink, orientation_unknown, error, turn)
+        for n, lines, quality, ink, orientation_unknown, error, turn in rows
     }
 
 
@@ -161,6 +162,7 @@ def _read_recognized_page(
         height=result.height,
         settings=settings.reading,
         continues_columns=continues_columns,
+        turn=recognition.turn,
     )
     result.source = "recognized"
     result.lines = layout.lines

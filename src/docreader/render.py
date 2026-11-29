@@ -1656,7 +1656,7 @@ _SEARCH_STAGES = frozenset({"search_plain", "search_rerank"})
 _STAGE_WORDS = {
     "fields": "поля", "rules": "правила", "search_plain": "поиск без реранкера",
     "search_rerank": "поиск с реранкером", "gold_blind": "слепой контроль",
-    "checks": "польза правил",
+    "checks": "польза правил", "highlight": "выделение",
 }
 
 
@@ -1666,7 +1666,7 @@ def _part_text(part: float, whole: float) -> str:
 
 def _headline(stage: str, metrics: dict) -> str:
     """The main numbers of a record in one phrase."""
-    if stage in ("fields", "rules"):
+    if stage in ("fields", "rules", "highlight"):
         overall = metrics.get("overall", {})
         correct = overall.get("counts", {}).get("correct")
         if correct is None:
