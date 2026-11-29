@@ -15,6 +15,27 @@ from PIL import Image, ImageDraw
 
 from docreader.ocr import display_point
 
+DPI = 110  # resolution of page images on the review pages and the screen
+
+
+_TURNS = {
+    90: Image.Transpose.ROTATE_270,  # Pillow's transposes run counter-clockwise
+    180: Image.Transpose.ROTATE_180,
+    270: Image.Transpose.ROTATE_90,
+}
+
+
+def _turn_box(box: list[float], turn: int, w: int, h: int) -> list[float]:
+    """A pixel box of a `w`×`h` image after a clockwise turn by `turn` (90, 180, 270)."""
+    x0, y0, x1, y1 = box
+    if turn == 90:
+        new = (h - y1, x0, h - y0, x1)
+    elif turn == 180:
+        new = (w - x1, h - y1, w - x0, h - y0)
+    else:
+        new = (y0, w - x1, y1, w - x0)
+    return [round(v, 1) for v in new]
+
 
 def pixel_box(
     box: Sequence[float], *, crop: Sequence[float], rotation: int, scale: float
@@ -63,9 +84,24 @@ def line_boxes(
 
 
 def render_page(
-    pdf: Any, page: int, rotation: int, boxes: list[list[float]], path: Path, *, dpi: int
+    pdf: Any,
+    page: int,
+    rotation: int,
+    boxes: list[list[float]],
+    path: Path,
+    *,
+    dpi: int,
+    turn: int = 0,
 ) -> dict[str, Any]:
-    """Render page `page` (1-based) at `dpi` with the boxes marked, save a PNG at `path`."""
+    """Render page `page` (1-based) at `dpi` with the boxes marked, save a PNG at `path`.
+
+    `turn` (0, 90, 180 or 270; anything else raises ValueError before rendering) turns the
+    finished image clockwise, losslessly, and the returned pixel boxes with it; the returned
+    `width` / `height` are those of the turned image. A scan that recognition had to turn is
+    shown upright this way. With `turn=0` nothing changes.
+    """
+    if turn != 0 and turn not in _TURNS:
+        raise ValueError(f"turn must be one of {[0, *sorted(_TURNS)]}, got {turn}")
     pdf_page = pdf[page - 1]
     crop = pdf_page.get_cropbox()
     scale = dpi / 72
@@ -86,6 +122,10 @@ def render_page(
     draw = ImageDraw.Draw(marked)
     for x0, y0, x1, y1 in pixels:
         draw.rectangle((x0, y0, x1, y1), outline=(220, 0, 0), width=2)
+    if turn:
+        pixels = [_turn_box(box, turn, w, h) for box in pixels]
+        marked = marked.transpose(_TURNS[turn])
+        w, h = marked.size
     path.parent.mkdir(parents=True, exist_ok=True)
     marked.save(path, "PNG", optimize=True)
     return {"file": "", "page": page, "width": w, "height": h, "boxes": pixels}

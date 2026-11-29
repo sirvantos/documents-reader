@@ -20,6 +20,7 @@ from docreader import (
     extraction,
     fieldview,
     gold,
+    highlight_eval,
     indexing,
     parsing,
     passageview,
@@ -388,6 +389,19 @@ def _add_eval_results_parsers(eval_sub: argparse._SubParsersAction) -> None:
     p.add_argument("file", metavar="ФАЙЛ", help="заполненный шаблон .csv")
     p.add_argument("--yes", action="store_true", help="заменить значения, которые файл убирает")
     p.add_argument("--json", action="store_true", help=json_help)
+
+    p = eval_sub.add_parser("highlight", help="проверка выделения на экране (SC-003)")
+    h_sub = p.add_subparsers(dest="highlight_command", parser_class=_Parser, metavar="КОМАНДА")
+    p = h_sub.add_parser("pick", help="выбрать цитаты для проверки выделения на экране")
+    p.add_argument("--count", type=int, default=highlight_eval.PICK_COUNT, metavar="N",
+                   help="сколько цитат выбрать (по умолчанию 30)")
+    p.add_argument("--seed", type=int, metavar="S",
+                   help="зерно выборки (по умолчанию от времени, печатается)")
+    p = h_sub.add_parser(
+        "load", help="загрузить отметки проверки выделения: запись в таблицу результатов"
+    )
+    p.add_argument("file", metavar="ФАЙЛ", help="файл отметок .csv")
+    p.add_argument("--label", default="", metavar="МЕТКА", help="метка записи")
 
     p = eval_sub.add_parser("results", help="таблица результатов")
     p.add_argument("--stage", metavar="ЭТАП", help="только записи этого этапа")
@@ -1111,6 +1125,28 @@ def _cmd_eval_blind(
     return 1 if loaded.needs_confirmation else 0
 
 
+def _cmd_eval_highlight(
+    args: argparse.Namespace, settings: Settings, conn: psycopg.Connection
+) -> int:
+    if args.highlight_command == "pick":
+        if args.count < 1:
+            raise UserError("--count: целое ≥ 1")
+        picked = highlight_eval.pick(conn, settings, count=args.count, seed=args.seed)
+        for line in highlight_eval.pick_lines(picked, settings):
+            print(line)
+        return 0
+    if args.highlight_command != "load":
+        raise UserError(
+            "укажите команду: docreader eval highlight pick или eval highlight load ФАЙЛ"
+        )
+    loaded_marks = highlight_eval.load(
+        conn, settings, Path(args.file), label=args.label
+    )
+    for line in highlight_eval.load_lines(loaded_marks):
+        print(line)
+    return 0
+
+
 def _cmd_eval_results(
     args: argparse.Namespace, settings: Settings, conn: psycopg.Connection
 ) -> int:
@@ -1188,6 +1224,7 @@ _Handler = Callable[[argparse.Namespace, Settings, psycopg.Connection], int]
 _EVAL_HANDLERS: dict[str, _Handler] = {
     "template": _cmd_eval_template,
     "blind": _cmd_eval_blind,
+    "highlight": _cmd_eval_highlight,
     "results": _cmd_eval_results,
     "show": _cmd_eval_show,
     "compare": _cmd_eval_compare,

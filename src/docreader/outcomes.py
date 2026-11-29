@@ -46,6 +46,7 @@ class EvalStage(StrEnum):
     SEARCH_RERANK = "search_rerank"
     GOLD_BLIND = "gold_blind"
     CHECKS = "checks"
+    HIGHLIGHT = "highlight"
 
 
 class CheckOutcome(StrEnum):

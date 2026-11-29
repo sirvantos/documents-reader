@@ -24,10 +24,11 @@ import shutil
 import socket
 import time
 import webbrowser
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
-from docreader import db, registry, screenview
+from docreader import db, pageview, registry, screenview
 from docreader.config import Settings
 from docreader.errors import DocreaderError
 
@@ -127,6 +128,148 @@ def load_page(settings: Settings) -> dict[str, str]:
     return {a.area: a.message for a in view.areas}
 
 
+# --- the page view area (feature 12b; contracts/page-view.md «Область на экране») ---
+#
+# Plain functions, without Gradio: `run` only maps their `PageArea` onto the components.
+# They print and log nothing (12a FR-011): the notes go to the page, not to the terminal.
+
+
+@dataclass(frozen=True)
+class PageAreaState:
+    """What the area shows now: the request it was opened with and the shown page."""
+
+    request: pageview.PageRequest
+    shown: int | None
+    page_count: int | None
+    parts: int
+    places: int
+
+
+@dataclass(frozen=True)
+class PageArea:
+    """What the area shows after an action."""
+
+    image: str | None
+    notes: str
+    state: PageAreaState | None
+    page: int | None
+    next_part: bool
+    next_place: bool
+
+
+def page_images_dir(settings: Settings, port: int) -> Path:
+    """Page images of the view: inside the screen's temp folder, cleared at start and stop."""
+    return screen_temp_dir(settings, port) / "pages"
+
+
+def _kept(state: PageAreaState | None, message: str) -> PageArea:
+    """An error: say why and leave what is shown as it was (12a FR-012)."""
+    return PageArea(
+        None, message, state, state.shown if state else None,
+        bool(state and state.parts > 1), bool(state and state.places > 1),
+    )
+
+
+def _open_area(
+    settings: Settings, port: int, request: pageview.PageRequest, state: PageAreaState | None
+) -> PageArea:
+    try:
+        conn = db.connect(settings)
+        try:
+            view = pageview.open_view(
+                conn, settings, request, image_dir=page_images_dir(settings, port)
+            )
+        finally:
+            conn.close()
+    except DocreaderError as exc:
+        return _kept(state, str(exc))
+    lines = [n.text for n in view.notes]
+    if view.page is not None and view.page_count:
+        lines.append(f"страница {view.page} из {view.page_count}")
+    return PageArea(
+        str(view.image) if view.image is not None else None,
+        "\n\n".join(lines),
+        PageAreaState(request, view.page, view.page_count, view.parts, view.places),
+        view.page,
+        view.parts > 1,
+        view.places > 1,
+    )
+
+
+def page_show(
+    settings: Settings,
+    port: int,
+    document: str,
+    quote: str,
+    page: float | None,
+    state: PageAreaState | None,
+) -> PageArea:
+    """«Показать»: with a quote — the page where it starts, without — the page asked or 1."""
+    try:
+        quote_input = pageview.parse_quote_input(quote or "")
+        number = int(page) if page else None
+        same = state is not None and state.request.document_id == (document or "").strip()
+        request = pageview.PageRequest(
+            document_id=document or "",
+            page=None if quote_input is not None else number,
+            open_page=state.shown if same and state is not None else None,
+            quote=quote_input,
+        )
+    except DocreaderError as exc:
+        return _kept(state, str(exc))
+    except ValueError:
+        return _kept(state, "Номер страницы — целое число от 1")
+    return _open_area(settings, port, request, state)
+
+
+def page_next_part(settings: Settings, port: int, state: PageAreaState | None) -> PageArea:
+    """«Следующая часть»: the next page of a quote on several pages, round to the first."""
+    if state is None or state.parts < 2:
+        return _kept(state, "У открытой цитаты одна часть")
+    part = state.request.part % state.parts + 1
+    return _open_area(settings, port, replace(state.request, part=part, page=None), state)
+
+
+def page_next_place(settings: Settings, port: int, state: PageAreaState | None) -> PageArea:
+    """«Следующее место»: the next place of a quote found in several, round to the first."""
+    if state is None or state.places < 2:
+        return _kept(state, "Цитата найдена в одном месте")
+    place = state.request.place % state.places + 1
+    return _open_area(
+        settings, port, replace(state.request, place=place, part=1, page=None), state
+    )
+
+
+def page_step(
+    settings: Settings, port: int, state: PageAreaState | None, delta: int
+) -> PageArea:
+    """«◀» (-1) and «▶» (+1): the neighbour page; the quote stays, its lines stay lit."""
+    if state is None:
+        return _kept(None, "Сначала откройте документ")
+    target = (state.shown or 1) + delta
+    if target < 1:
+        request = replace(state.request, page=state.shown, open_page=state.shown)
+        result = _open_area(settings, port, request, state)
+        text = pageview.out_of_range_text(state.page_count or 0, target)
+        notes = f"{result.notes}\n\n{text}" if result.notes else text
+        return replace(result, notes=notes)
+    request = replace(state.request, page=target, open_page=state.shown)
+    return _open_area(settings, port, request, state)
+
+
+def page_go(
+    settings: Settings, port: int, state: PageAreaState | None, number: float | None
+) -> PageArea:
+    """Enter in «Страница»: that page; empty — back to the request's own page."""
+    if state is None:
+        return _kept(None, "Сначала откройте документ")
+    if number and int(number) < 1:
+        return _kept(state, "Номер страницы — целое число от 1")
+    page = int(number) if number else None
+    request = replace(state.request, page=page, open_page=state.shown)
+    return _open_area(settings, port, request, state)
+
+
 def _wait_for_stop() -> None:
     """Block while the screen serves; Ctrl+C raises KeyboardInterrupt."""
     while True:
@@ -160,7 +303,64 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                         area("fields")
             with gr.Column(scale=1):
                 area("page")
+                with gr.Row():
+                    document = gr.Textbox(label="Документ", placeholder="D-0001", scale=1)
+                    quote = gr.Textbox(
+                        label="Цитата", placeholder="текст цитаты или #1234-1302", scale=3
+                    )
+                with gr.Row():
+                    page_number = gr.Number(label="Страница", precision=0, minimum=1, scale=1)
+                    show_button = gr.Button("Показать", variant="primary", scale=1)
+                    prev_button = gr.Button("◀", scale=0)
+                    next_button = gr.Button("▶", scale=0)
+                with gr.Row():
+                    part_button = gr.Button("Следующая часть", visible=False)
+                    place_button = gr.Button("Следующее место", visible=False)
+                image = gr.Image(
+                    type="filepath", label="Страница договора", interactive=False,
+                    show_label=False,
+                )
+                notes = gr.Markdown("")
+                area_state = gr.State(None)
         names = list(texts)
+        area_outputs = [image, notes, area_state, page_number, part_button, place_button]
+
+        def draw(result: PageArea) -> list[Any]:
+            return [
+                result.image, result.notes, result.state, result.page,
+                gr.update(visible=result.next_part), gr.update(visible=result.next_place),
+            ]
+
+        def on_show(doc: str, text: str, number: float | None, state: Any) -> list[Any]:
+            return draw(page_show(settings, port, doc, text, number, state))
+
+        def on_next_part(state: Any) -> list[Any]:
+            return draw(page_next_part(settings, port, state))
+
+        show_inputs = [document, quote, page_number, area_state]
+        show_button.click(on_show, inputs=show_inputs, outputs=area_outputs)
+        for field in (document, quote):
+            field.submit(on_show, inputs=show_inputs, outputs=area_outputs)
+
+        def on_go(state: Any, number: float | None) -> list[Any]:
+            return draw(page_go(settings, port, state, number))
+
+        page_number.submit(on_go, inputs=[area_state, page_number], outputs=area_outputs)
+        part_button.click(on_next_part, inputs=[area_state], outputs=area_outputs)
+
+        def on_next_place(state: Any) -> list[Any]:
+            return draw(page_next_place(settings, port, state))
+
+        place_button.click(on_next_place, inputs=[area_state], outputs=area_outputs)
+
+        def on_prev(state: Any) -> list[Any]:
+            return draw(page_step(settings, port, state, -1))
+
+        def on_next(state: Any) -> list[Any]:
+            return draw(page_step(settings, port, state, 1))
+
+        prev_button.click(on_prev, inputs=[area_state], outputs=area_outputs)
+        next_button.click(on_next, inputs=[area_state], outputs=area_outputs)
 
         def refresh() -> list[str]:
             page = load_page(settings)

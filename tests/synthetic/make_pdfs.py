@@ -375,6 +375,53 @@ def make_contract_ru(path: str | Path, pages: int = 3) -> Path:
     return _write(path, _pdf(draw))
 
 
+# Interrupted clause (research R-4): three pages, each with one clause over three lines
+# in the left column and a short line «Стр. N» of the right column drawn between the
+# first and second clause line. The numbers grow with the page, so
+# `cleanup.mark_page_furniture` takes them for page numbers (and they leave the text).
+INTERRUPTED_CLAUSE_RU_PAGES: tuple[tuple[str, ...], ...] = (
+    (
+        "3.1. Пример пункта, первая строка.",
+        "Вторая строка пункта продолжает текст",
+        "и переносится на третью строку.",
+    ),
+    (
+        "3.2. Другой пример, первая строка.",
+        "Здесь вторая строка того же пункта",
+        "и её третья строка.",
+    ),
+    (
+        "3.3. Третий пример, первая строка.",
+        "Вторая строка снова продолжает пункт",
+        "и заканчивается третьей строкой.",
+    ),
+)
+INTERRUPTING_LINES_RU: tuple[str, ...] = tuple(
+    f"Стр. {n}" for n in range(1, len(INTERRUPTED_CLAUSE_RU_PAGES) + 1)
+)
+_INTERRUPTING_X = 320  # right column, clear of the clause's left column
+
+
+def make_contract_interrupted_ru(path: str | Path) -> Path:
+    """Three Russian pages: a three-line clause and a right-column page number between its
+    first and second line in reading order (R-4)."""
+    baselines = ru_line_baselines(len(INTERRUPTED_CLAUSE_RU_PAGES[0]))
+    # Midway between the first two baselines: the box of the interrupting line overlaps
+    # each neighbour by less than half the line height, so it is not merged into them.
+    interrupting_baseline = (baselines[0] + baselines[1]) / 2
+
+    def draw(c: canvas.Canvas) -> None:
+        for clause, number in zip(
+            INTERRUPTED_CLAUSE_RU_PAGES, INTERRUPTING_LINES_RU, strict=True
+        ):
+            _ru_page(c, clause)
+            c.setFont(_CYRILLIC_FONT, 11)
+            c.drawString(_INTERRUPTING_X, interrupting_baseline, number)
+            c.showPage()
+
+    return _write(path, _pdf(draw))
+
+
 # --- Cyrillic test pages for feature 03 (R-5, R-12) --------------------------
 
 _CONSONANTS = "бвгджзклмнпрстфхцчшщ"  # no vowels, no й, ъ, ь
