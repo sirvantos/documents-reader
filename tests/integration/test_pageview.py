@@ -479,3 +479,38 @@ def test_only_the_asked_pages_are_drawn(cli, db, tmp_path, view, spy) -> None:
     elapsed = time.perf_counter() - began
     assert [r["page"] for r in spy.renders] == list(range(1, 13))
     print(f"\n12 pages opened in {elapsed:.2f} s ({elapsed / 12:.3f} s per page)")  # R-11
+
+
+# --- a typed phrase in another case (analyst's decision 2026-11-30, quickstart Б1) -------
+
+CASE_IGNORED = "Цитата найдена без учёта регистра."
+
+
+def test_phrase_in_another_case_is_found_with_a_note(db, contract, view, spy) -> None:
+    spans = spans_of(db, contract)
+    start, end = range_of(spans, 3, 4)
+    exact = text_of(db, contract)[start:end]
+    by_exact = view(contract, quote=QuoteInput(phrase=exact))
+    assert "case_ignored" not in codes(by_exact)
+    for typed in (exact.upper(), exact.lower()):
+        if typed == exact:
+            continue
+        result = view(contract, quote=QuoteInput(phrase=typed))
+        assert (result.page, result.highlighted) == (by_exact.page, by_exact.highlighted)
+        assert codes(result)[0] == "case_ignored"
+        assert result.notes[0].text == CASE_IGNORED
+
+
+def test_exact_case_wins_over_the_fallback(db, contract, view, spy) -> None:
+    from docreader.textnorm import locate
+
+    text = text_of(db, contract)
+    # a word whose exact form occurs fewer times than its case-insensitive form
+    word = next(
+        w for w in dict.fromkeys(text.split())
+        if len(w) > 5 and w[0].isupper()
+        and 0 < len(locate(text, w)) < len(locate(text.lower(), w.lower()))
+    )
+    result = view(contract, quote=QuoteInput(phrase=word))
+    assert result.places == len(locate(text, word))
+    assert "case_ignored" not in codes(result)

@@ -148,6 +148,19 @@ def _places(count: int) -> str:
     return f"{count} местах"
 
 
+CASE_IGNORED = "Цитата найдена без учёта регистра."
+
+
+def _locate_ignoring_case(text: str, phrase: str) -> list[tuple[int, int]]:
+    """`textnorm.locate` without case, for a phrase typed on the screen (not for the quote
+    check of features 05 and 09, which stays exact). Offsets stay valid only when lower
+    case keeps the length of the text; otherwise nothing is found rather than guessed."""
+    lowered = text.lower()
+    if len(lowered) != len(text):
+        return []
+    return list(textnorm.locate(lowered, phrase.lower()))
+
+
 def place_quote(
     places: Sequence[tuple[int, int]] | None,
     spans: Sequence[tuple[int, int, int, int]],
@@ -339,6 +352,10 @@ def open_view(
                 places_in_text = None
             elif quote.phrase is not None:
                 places_in_text = list(textnorm.locate(text, quote.phrase))
+                if not places_in_text:  # a typed phrase in another case (Б1, 2026-11-30)
+                    places_in_text = _locate_ignoring_case(text, quote.phrase)
+                    if places_in_text:
+                        notes.append(Note("case_ignored", CASE_IGNORED))
             else:
                 assert quote.start is not None and quote.end is not None
                 places_in_text = [(quote.start, quote.end)]

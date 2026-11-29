@@ -63,7 +63,7 @@ ALTER TABLE eval_result ADD CONSTRAINT eval_result_stage_check CHECK (stage IN (
 
 | Поле | Тип | Значения |
 |---|---|---|
-| `code` | `str` | `not_found`, `several_places`, `partly_unmarked`, `no_lines`, `not_read`, `stale`, `document_missing`, `file_missing`, `file_changed`, `page_out_of_range` |
+| `code` | `str` | `case_ignored`, `not_found`, `several_places`, `partly_unmarked`, `no_lines`, `not_read`, `stale`, `document_missing`, `file_missing`, `file_changed`, `page_out_of_range` |
 | `text` | `str` | сообщение на русском с причиной (12a FR-012) |
 
 `document_missing`, `file_missing`, `file_changed` — изображения нет. `page_out_of_range` —
