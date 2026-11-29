@@ -137,7 +137,7 @@ US2 (честное сообщение, когда места нет, P1), US3 (
 
 - [X] T019 [P] [sonnet] Docs: in `README.md` — the page view area of `docreader ui` and the commands `eval highlight pick|load`; in `CLAUDE.md` «Commands» — `eval highlight pick|load` (terminal output — numbers, ids, field names, paths — may be sent to the agent; the marks file never), and in the `docreader ui` paragraph that the page view shows contract pages, so with real contracts it is never sent or screenshotted; in `docs/tech-context.md` — the results table stage `highlight` where the stages are listed, and the screen row «Экран для аналитика»: area 12b done; the README line about the screen changed to «веб-экран: каркас (12a), просмотр страницы (12b), области — 12c–12g»
 - [X] T020 [opus] Run quickstart А1–А3 on this server (throwaway data dir, `docreader_demo`, `DOCREADER_FORBID_MODELS=1`), fix what fails test-first; record the results (да/нет per item) in `specs/014-page-view-and-highlight/quickstart.md`, section «Итоги А»; `scripts/check.sh` and `docker compose run --rm tests` pass
-- [ ] T021 [analyst] Quickstart Б1–Б4 on the Mac; the agent records the answers (да/нет, time Б1, share and record number of Б4 from the `eval highlight load` line) in `specs/014-page-view-and-highlight/quickstart.md` «Итоги Б» and in `docs/tech-context.md`, row «Экран для аналитика»
+- [X] T021 [analyst] Quickstart Б1–Б4 on the Mac; the agent records the answers (да/нет, time Б1, share and record number of Б4 from the `eval highlight load` line) in `specs/014-page-view-and-highlight/quickstart.md` «Итоги Б» and in `docs/tech-context.md`, row «Экран для аналитика»
 
 ---
 
