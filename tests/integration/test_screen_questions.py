@@ -461,3 +461,18 @@ def test_questions_available_is_false_when_models_are_forbidden(
 ) -> None:
     monkeypatch.setenv("DOCREADER_FORBID_MODELS", "1")
     assert screen.questions_available(settings) is False
+
+
+# --- found in quickstart Б1 on the Mac (2026-12-01): Gradio hashes gr.State -----------
+
+
+def test_history_can_be_hashed_by_gradio_state(indexed, settings, use_model) -> None:
+    """Gradio compares `gr.State` by `utils.deep_hash` after every event; a frozen
+    dataclass with list fields claims to be hashable and then fails in `hash()`."""
+    from gradio import utils
+
+    first = ask_variant(settings, use_model, "payment")
+    before = utils.deep_hash(first.history)
+    second = ask_variant(settings, use_model, "absent", first.history)
+    assert utils.deep_hash(second.history) != before
+    assert utils.deep_hash(first.history) == before  # the old history is unchanged

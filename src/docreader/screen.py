@@ -291,9 +291,14 @@ def page_go(
 _MODEL_LOCK = threading.Lock()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class QuestionEntry:
-    """One asked question with its answer and the text sums the answer was built on."""
+    """One asked question with its answer and the text sums the answer was built on.
+
+    `eq=False`: an entry is compared and hashed by identity. Gradio hashes `gr.State`
+    after every event (`utils.deep_hash`); the generated hash of a frozen dataclass would
+    hash its list and dict fields and fail (quickstart Б1, 2026-12-01).
+    """
 
     question: str
     document_id: str | None
