@@ -22,13 +22,14 @@ import logging
 import os
 import shutil
 import socket
+import threading
 import time
 import webbrowser
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
-from docreader import db, pageview, registry, screenview
+from docreader import answer, db, pageview, questionview, registry, render, routing, screenview
 from docreader.config import Settings
 from docreader.errors import DocreaderError
 
@@ -112,8 +113,8 @@ def launch_local(app: _Launchable, port: int, *, theme: Any = None) -> Any:
     )
 
 
-def load_page(settings: Settings) -> dict[str, str]:
-    """Text of every area, computed on each page load (FR-005, FR-006, FR-013)."""
+def load_page_state(settings: Settings) -> tuple[dict[str, str], bool]:
+    """Area texts and whether the question input is active, from one services check."""
     areas = ("questions", "documents", "fields", "page")
     try:
         conn = db.connect(settings)
@@ -123,9 +124,22 @@ def load_page(settings: Settings) -> dict[str, str]:
             conn.close()
         statuses = screenview.service_statuses(settings)
     except DocreaderError as exc:  # the database went away after the start
-        return {area: str(exc) for area in areas}
+        return {area: str(exc) for area in areas}, False
     view = screenview.build_screen_view(count, statuses)
-    return {a.area: a.message for a in view.areas}
+    return {a.area: a.message for a in view.areas}, screenview.questions_ready(statuses)
+
+
+def load_page(settings: Settings) -> dict[str, str]:
+    """Text of every area, computed on each page load (FR-005, FR-006, FR-013)."""
+    return load_page_state(settings)[0]
+
+
+def questions_available(settings: Settings) -> bool:
+    """Whether the question field and button may be active now (research R-6)."""
+    try:
+        return screenview.questions_ready(screenview.service_statuses(settings))
+    except DocreaderError:
+        return False
 
 
 # --- the page view area (feature 12b; contracts/page-view.md «Область на экране») ---
@@ -270,6 +284,106 @@ def page_go(
     return _open_area(settings, port, request, state)
 
 
+# --- the question window (feature 12c; contracts/question-window.md) ---
+
+# One model, one request (research R-5): held for the whole `answer.ask`, across all tabs
+# and sessions; Gradio's queue (`concurrency_id="model"`) makes the others wait visibly.
+_MODEL_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class QuestionEntry:
+    """One asked question with its answer and the text sums the answer was built on."""
+
+    question: str
+    document_id: str | None
+    answer: answer.Answer
+    shas: dict[str, str]
+    warnings: list[str]
+
+
+@dataclass(frozen=True)
+class QuestionArea:
+    """The history after an action (newest first) and the status line under the button."""
+
+    history: list[QuestionEntry]
+    status: str
+    ok: bool
+
+
+def _text_sums(conn: Any, document_ids: list[str]) -> dict[str, str]:
+    if not document_ids:
+        return {}
+    rows = conn.execute(
+        "SELECT document_id, text_sha256 FROM document_text WHERE document_id = ANY(%s)",
+        (document_ids,),
+    ).fetchall()
+    return {row[0]: row[1] for row in rows}
+
+
+def question_ask(
+    settings: Settings, question: str, document: str | None, history: list[QuestionEntry] | None
+) -> QuestionArea:
+    """«Спросить»: the answer of `ask`, put first in the history; an error keeps it as it was."""
+    document_id = (document or "").strip() or None
+    try:
+        conn = db.connect(settings)
+        try:
+            with _MODEL_LOCK:
+                result = answer.ask(conn, settings, question, document_id=document_id)
+            shas = _text_sums(conn, sorted({p.document_id for p in result.shown}))
+        finally:
+            conn.close()
+    except DocreaderError as exc:
+        return QuestionArea(list(history or []), str(exc), ok=False)
+    warnings = [render.COUNTING_WARNING] if routing.counting_cue(question) is not None else []
+    entry = QuestionEntry(question, document_id, result, shas, warnings)
+    return QuestionArea([entry, *(history or [])], render.answer_head(result), ok=True)
+
+
+def question_views(
+    settings: Settings, history: list[QuestionEntry] | None
+) -> list[questionview.AnswerView]:
+    """The views of the history; the text sums are compared with the current ones (R-7)."""
+    if not history:
+        return []
+    documents = sorted({d for e in history for d in e.shas})
+    conn = db.connect(settings)
+    try:
+        current = _text_sums(conn, documents)
+    finally:
+        conn.close()
+    return [
+        questionview.mark_entry(
+            questionview.build_answer_view(e.answer, e.shas, e.warnings), e.shas, current
+        )
+        for e in history
+    ]
+
+
+def link_fields(link: questionview.Link) -> tuple[str, str]:
+    """What «Документ» and «Цитата» show after a button: the document and `#start-end`."""
+    return link.document_id, f"#{link.start}-{link.end}"
+
+
+def page_open_link(
+    settings: Settings, port: int, link: questionview.Link, state: PageAreaState | None
+) -> PageArea:
+    """A button of the answer: the page of the link with its range lit."""
+    try:
+        same = state is not None and state.request.document_id == link.document_id
+        request = pageview.PageRequest(
+            document_id=link.document_id,
+            quote=pageview.QuoteInput(
+                start=link.start, end=link.end, text_sha256=link.text_sha256
+            ),
+            open_page=state.shown if same and state is not None else None,
+        )
+    except (DocreaderError, ValueError) as exc:
+        return _kept(state, str(exc))
+    return _open_area(settings, port, request, state)
+
+
 def _wait_for_stop() -> None:
     """Block while the screen serves; Ctrl+C raises KeyboardInterrupt."""
     while True:
@@ -293,37 +407,25 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
     # Gradio sets this to "True" when analytics are off; restore the pinned value (R-2)
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = _SAFE_ENV["HF_HUB_DISABLE_TELEMETRY"]
     with app:
-        with gr.Row():
-            with gr.Column(scale=1):
-                with gr.Tabs():
-                    with gr.Tab("Вопросы"):
-                        area("questions")
-                    with gr.Tab("Документы"):
-                        area("documents")
-                        area("fields")
-            with gr.Column(scale=1):
-                area("page")
-                with gr.Row():
-                    document = gr.Textbox(label="Документ", placeholder="D-0001", scale=1)
-                    quote = gr.Textbox(
-                        label="Цитата", placeholder="текст цитаты или #1234-1302", scale=3
-                    )
-                with gr.Row():
-                    # no `minimum`: an empty field comes as 0 and the handler reads it as no page
-                    page_number = gr.Number(label="Страница", precision=0, scale=1)
-                    show_button = gr.Button("Показать", variant="primary", scale=1)
-                    prev_button = gr.Button("◀", scale=0)
-                    next_button = gr.Button("▶", scale=0)
-                with gr.Row():
-                    part_button = gr.Button("Следующая часть", visible=False)
-                    place_button = gr.Button("Следующее место", visible=False)
-                image = gr.Image(
-                    type="filepath", label="Страница договора", interactive=False,
-                    show_label=False,
-                )
-                notes = gr.Markdown("")
-                area_state = gr.State(None)
-        names = list(texts)
+        # the page view components are made first (not drawn) so that the buttons of the
+        # question window, in the left column, can name them as outputs
+        document = gr.Textbox(label="Документ", placeholder="D-0001", scale=1, render=False)
+        quote = gr.Textbox(
+            label="Цитата", placeholder="текст цитаты или #1234-1302", scale=3, render=False
+        )
+        # no `minimum`: an empty field comes as 0 and the handler reads it as no page
+        page_number = gr.Number(label="Страница", precision=0, scale=1, render=False)
+        show_button = gr.Button("Показать", variant="primary", scale=1, render=False)
+        prev_button = gr.Button("◀", scale=0, render=False)
+        next_button = gr.Button("▶", scale=0, render=False)
+        part_button = gr.Button("Следующая часть", visible=False, render=False)
+        place_button = gr.Button("Следующее место", visible=False, render=False)
+        image = gr.Image(
+            type="filepath", label="Страница договора", interactive=False,
+            show_label=False, render=False,
+        )
+        notes = gr.Markdown("", render=False)
+        area_state = gr.State(None, render=False)
         area_outputs = [image, notes, area_state, page_number, part_button, place_button]
 
         def draw(result: PageArea) -> list[Any]:
@@ -332,11 +434,122 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                 gr.update(visible=result.next_part), gr.update(visible=result.next_place),
             ]
 
+        def draw_answer(view: questionview.AnswerView) -> None:
+            md = questionview.md_text
+            link_outputs = [*area_outputs, document, quote]
+
+            def open_button(link: questionview.Link) -> None:
+                def on_open(state: Any, link: questionview.Link = link) -> list[Any]:
+                    result = page_open_link(settings, port, link, state)
+                    doc_text, quote_text = link_fields(link)
+                    return [*draw(result), doc_text, quote_text]
+
+                gr.Button(f"Открыть: {link.label}", size="sm").click(
+                    on_open, inputs=[area_state], outputs=link_outputs
+                )
+
+            gr.Markdown(f"**Вопрос:** {md(view.question)}")
+            for mark in view.marks:
+                gr.Markdown(f"*{md(mark)}*")
+            gr.Markdown(f"**{md(view.head)}**")
+            for warning in view.warnings:
+                gr.Markdown(f"! {md(warning)}")
+            for claim in view.confirmed:
+                gr.Markdown(
+                    f"{claim.number}\\. {md(claim.text)}\n\n«{md(claim.quote)}»\n\n"
+                    f"{md(claim.reference)}"
+                )
+                if claim.link is not None:
+                    open_button(claim.link)
+            if view.unconfirmed:
+                lines = ["⚠ **Не подтверждено**"]
+                lines += [f"- {md(u.text)} ({md(u.reason)})" for u in view.unconfirmed]
+                gr.Markdown("\n".join(lines))
+            if view.retry:
+                gr.Markdown(md(view.retry))
+            with gr.Accordion(f"Просмотрено ({len(view.shown)})", open=view.shown_open):
+                for passage in view.shown:
+                    gr.Markdown(
+                        f"{md(passage.marker)} {md(passage.clause_id)}, {md(passage.pages)}"
+                        f" — {md(passage.label)} {md(passage.tail)}"
+                    )
+                    if passage.link is not None:
+                        open_button(passage.link)
+            with gr.Accordion("Получено", open=False):
+                gr.Markdown(md(view.provenance))
+
+        with gr.Row():
+            with gr.Column(scale=1):
+                with gr.Tabs():
+                    with gr.Tab("Вопросы"):
+                        area("questions")
+                        question_box = gr.Textbox(label="Вопрос", lines=2)
+                        question_doc = gr.Textbox(label="Договор", placeholder="D-0001")
+                        ask_button = gr.Button("Спросить", variant="primary")
+                        ask_status = gr.Markdown("")
+                        history = gr.State([])
+
+                        @gr.render(inputs=[history])
+                        def draw_history(entries: list[QuestionEntry]) -> None:
+                            try:
+                                views = question_views(settings, entries)
+                            except DocreaderError as exc:
+                                gr.Markdown(questionview.md_text(str(exc)))
+                                return
+                            for view in views:
+                                draw_answer(view)
+
+                    with gr.Tab("Документы"):
+                        area("documents")
+                        area("fields")
+            with gr.Column(scale=1):
+                area("page")
+                with gr.Row():
+                    document.render()
+                    quote.render()
+                with gr.Row():
+                    page_number.render()
+                    show_button.render()
+                    prev_button.render()
+                    next_button.render()
+                with gr.Row():
+                    part_button.render()
+                    place_button.render()
+                image.render()
+                notes.render()
+                area_state.render()
+        names = list(texts)
+
         def on_show(doc: str, text: str, number: float | None, state: Any) -> list[Any]:
             return draw(page_show(settings, port, doc, text, number, state))
 
         def on_next_part(state: Any) -> list[Any]:
             return draw(page_next_part(settings, port, state))
+
+        def on_ask(
+            text: str, doc: str, entries: list[QuestionEntry]
+        ) -> tuple[list[QuestionEntry], str]:
+            result = question_ask(settings, text, doc, entries)
+            return result.history, questionview.md_text(result.status)
+
+        ask_inputs = [question_box, question_doc, history]
+        ask_inputs_ui = [question_box, ask_button]
+
+        def on_busy() -> tuple[Any, Any, str]:
+            off = gr.update(interactive=False)
+            return off, off, "Ответ формируется…"
+
+        def on_ready() -> tuple[Any, Any]:
+            on = gr.update(interactive=questions_available(settings))
+            return on, on
+
+        for trigger in (ask_button.click, question_box.submit):
+            trigger(
+                on_busy, inputs=None, outputs=[*ask_inputs_ui, ask_status], queue=False
+            ).then(
+                on_ask, inputs=ask_inputs, outputs=[history, ask_status],
+                concurrency_limit=1, concurrency_id="model",
+            ).then(on_ready, inputs=None, outputs=ask_inputs_ui, queue=False)
 
         show_inputs = [document, quote, page_number, area_state]
         show_button.click(on_show, inputs=show_inputs, outputs=area_outputs)
@@ -363,11 +576,14 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
         prev_button.click(on_prev, inputs=[area_state], outputs=area_outputs)
         next_button.click(on_next, inputs=[area_state], outputs=area_outputs)
 
-        def refresh() -> list[str]:
-            page = load_page(settings)
-            return [page[n] for n in names]
+        def refresh() -> list[Any]:
+            page, available = load_page_state(settings)
+            on = gr.update(interactive=available)
+            return [*(page[n] for n in names), on, on]
 
-        app.load(refresh, inputs=None, outputs=[texts[n] for n in names])
+        app.load(
+            refresh, inputs=None, outputs=[*(texts[n] for n in names), *ask_inputs_ui]
+        )
 
     launch_local(app, port, theme=_theme(gr))
     url = f"http://{HOST}:{port}"

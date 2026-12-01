@@ -44,14 +44,14 @@ def test_empty_registry_shows_no_data_with_add_hint() -> None:
     for name in ("documents", "fields", "page"):
         assert areas[name].state == "no_data", name
         assert ADD_HINT in areas[name].message, name
-    assert areas["questions"].state == "placeholder"
+    assert areas["questions"].state == "ready"  # feature 12c
 
 
 def test_with_documents_areas_are_placeholders_naming_their_feature() -> None:
     view = build_screen_view(3, [])
     assert view.documents == 3
     for a in view.areas:
-        if a.area == "page":  # built in 12b: see test_page_area_is_ready_with_documents
+        if a.area in ("page", "questions"):  # built in 12b and 12c: see the tests below
             continue
         assert a.state == "placeholder", a.area
         assert a.feature in a.message, a.area
@@ -213,3 +213,17 @@ def test_page_area_is_ready_with_documents() -> None:  # feature 12b
     page = _areas(build_screen_view(3, []))["page"]
     assert page.state == "ready"
     assert "D-0001" in page.message and "#1234-1302" in page.message
+
+
+def test_questions_area_is_ready_with_the_hint() -> None:  # feature 12c
+    statuses = [
+        ServiceStatus("llm", "ready", ""),
+        ServiceStatus("embedding", "ready", ""),
+        ServiceStatus("reranker", "disabled", ""),
+    ]
+    q = _areas(build_screen_view(2, statuses))["questions"]
+    assert q.state == "ready"
+    assert q.message == (
+        "Введите вопрос о договорах. Договор — необязательно: номер вида D-0001,"
+        " пусто — все договоры."
+    )

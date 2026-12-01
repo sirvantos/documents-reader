@@ -44,6 +44,7 @@ from docreader.gold import GoldFileError
 from docreader.ids import format_document_id, parse_clause_id, parse_document_id
 from docreader.intake import run_intake
 from docreader.render import (
+    COUNTING_WARNING,
     NO_READ_DOCUMENTS,
     NO_REVIEW_PAGES,
     NO_SCAN_DOCUMENTS,
@@ -810,12 +811,6 @@ def _print_table_answer(
     return _table_exit(result)
 
 
-_COUNTING_WARNING = (
-    "Предупреждение: вопрос похож на подсчёт договоров — ответ по тексту не считает договоры "
-    "по всему набору; по таблице: docreader ask --auto или docreader ask-table"
-)
-
-
 def _cmd_ask(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
     if args.auto:
         return _cmd_ask_auto(args, settings, conn)
@@ -823,7 +818,7 @@ def _cmd_ask(args: argparse.Namespace, settings: Settings, conn: psycopg.Connect
         raise UserError("--include-unreviewed — только с --auto; по таблице — docreader ask-table")
     _check_passages(args, settings)
     if routing.counting_cue(args.question) is not None:  # feature 11, research R-6
-        print(_COUNTING_WARNING, file=sys.stderr)
+        print(COUNTING_WARNING, file=sys.stderr)
     result = answer.ask(
         conn,
         settings,
