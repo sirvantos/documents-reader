@@ -545,7 +545,10 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             return off, off, "Ответ формируется…"
 
         def on_ready() -> tuple[Any, Any]:
-            on = gr.update(interactive=questions_available(settings))
+            # after an answer or an error the input is always available again (spec 2.2):
+            # a server still down gives its reason on the next question; only a page load
+            # without the services leaves the input off (quickstart Б3, 2026-12-01)
+            on = gr.update(interactive=True)
             return on, on
 
         for trigger in (ask_button.click, question_box.submit):
