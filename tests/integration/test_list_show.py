@@ -120,7 +120,8 @@ def test_list_json_shape_for_fresh_documents(cli, tmp_path):
         assert {"id", "original_name", "page_count", "added_at", "page_kinds", "stages"} <= set(d)
         assert list(d["stages"]) == STAGES
         for stage in STAGES:
-            assert d["stages"][stage] == {"state": "pending", "reason": None}
+            # feature 12d (research R-3): each stage also names the run of its result
+            assert d["stages"][stage] == {"state": "pending", "reason": None, "run": None}
 
 
 def test_stage_states_in_list_and_show(cli, db, tmp_path):
@@ -137,8 +138,10 @@ def test_stage_states_in_list_and_show(cli, db, tmp_path):
     assert "проверить вручную" in shown.stdout
 
     stages = list_json(cli)[0]["stages"]
-    assert stages["reading"] == {"state": "needs_review", "reason": "проверить вручную"}
-    assert stages["structure"] == {"state": "pending", "reason": None}
+    assert stages["reading"] == {
+        "state": "needs_review", "reason": "проверить вручную", "run": None,
+    }
+    assert stages["structure"] == {"state": "pending", "reason": None, "run": None}
 
 
 def test_failed_and_done_states_have_russian_names(cli, db, tmp_path):

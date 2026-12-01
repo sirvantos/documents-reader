@@ -14,6 +14,7 @@ import threading
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import psycopg
 
@@ -266,6 +267,19 @@ def _original_sha256(path: Path) -> str:
     return cached
 
 
+def copy_state(settings: Settings, document: Mapping[str, Any]) -> str:
+    """State of the document's copy in the data folder: "ok", "missing" or "changed".
+
+    ``document`` is a registry row (``sha256``, ``copy_path``); the hash is cached (R-8).
+    """
+    copy = settings.data_dir / document["copy_path"]
+    if not copy.is_file():
+        return "missing"
+    if _original_sha256(copy) != document["sha256"]:
+        return "changed"
+    return "ok"
+
+
 def _bare(doc: str, page_count: int | None, note: Note) -> PageView:
     return PageView(doc, None, page_count, None, (), 1, 0, 1, 0, (note,))
 
@@ -285,17 +299,17 @@ def open_view(
     """Place the quote, draw the shown page with its lines marked. Reads only."""
     doc = request.document_id
     row = conn.execute(
-        "SELECT sha256, page_count FROM document WHERE id = %s", (doc,)
+        "SELECT sha256, page_count, copy_path FROM document WHERE id = %s", (doc,)
     ).fetchone()
     if row is None:
         return _bare(doc, None, Note("document_missing", f"Документа {doc} нет в реестре."))
-    sha256, page_count = row
-    original = settings.originals_dir / f"{sha256}.pdf"
-    if not original.is_file():
+    sha256, page_count, copy_path = row
+    state = copy_state(settings, {"sha256": sha256, "copy_path": copy_path})
+    if state == "missing":
         return _bare(doc, page_count, Note(
             "file_missing", f"Исходный файл документа {doc} не найден в папке данных."
         ))
-    if _original_sha256(original) != sha256:
+    if state == "changed":
         return _bare(doc, page_count, Note(
             "file_changed",
             f"Исходный файл документа {doc} изменён (SHA-256 не совпадает);"
@@ -381,7 +395,7 @@ def open_view(
     if not path.exists():
         temporary = path.with_suffix(".tmp.png")
         with _PDFIUM_LOCK:
-            pdf = pdfpages.open_pdf(original)
+            pdf = pdfpages.open_pdf(settings.data_dir / copy_path)
             try:
                 pageimage.render_page(
                     pdf, shown, rotation, boxes, temporary, dpi=pageimage.DPI, turn=turn

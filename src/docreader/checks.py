@@ -621,18 +621,42 @@ def run_checks(
 # --- the summary (research R-7, R-10) ------------------------------------------------------
 
 
+def _runs_and_text_state(
+    conn: psycopg.Connection, doc_ids: Sequence[str]
+) -> dict[str, tuple[int, bool]]:
+    """Per document with values: (latest run, any value on a text older than the current one)."""
+    rows = conn.execute(
+        "SELECT v.document_id, max(v.run_id),"
+        " bool_or(t.text_sha256 IS NULL OR v.source_text_sha256 <> t.text_sha256)"
+        " FROM field_value v LEFT JOIN document_text t ON t.document_id = v.document_id"
+        " WHERE v.document_id = ANY(%s) GROUP BY v.document_id",
+        (list(doc_ids),),
+    ).fetchall()
+    return {doc: (run, bool(old)) for doc, run, old in rows}
+
+
+def extraction_runs(conn: psycopg.Connection, doc_ids: Sequence[str]) -> dict[str, int]:
+    """Latest extraction run of each document that has values, in one query (12d, R-11)."""
+    return {doc: run for doc, (run, _) in _runs_and_text_state(conn, doc_ids).items()}
+
+
 def split_fresh(
     conn: psycopg.Connection, settings: Settings, doc_ids: Sequence[str]
 ) -> tuple[list[str], list[str]]:
-    """Documents with extraction split into (checks up to date, checks stale)."""
+    """Documents with extraction split into (checks up to date, checks stale).
+
+    The text is not read. Values extracted from a text that has changed since count as stale.
+    """
+    state = _runs_and_text_state(conn, doc_ids)
     fresh: list[str] = []
     stale: list[str] = []
     for doc in doc_ids:
-        loaded = load_document(conn, doc)
-        if loaded is None:
+        if doc not in state:
             continue
-        run_id = loaded[1]
-        if is_stale(stored_status(conn, doc), extraction_run_id=run_id, settings=settings.checks):
+        run_id, on_older_text = state[doc]
+        if on_older_text or is_stale(
+            stored_status(conn, doc), extraction_run_id=run_id, settings=settings.checks
+        ):
             stale.append(doc)
         else:
             fresh.append(doc)

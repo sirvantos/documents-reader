@@ -29,9 +29,22 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
-from docreader import answer, db, pageview, questionview, registry, render, routing, screenview
+from docreader import (
+    answer,
+    db,
+    docview,
+    fieldview,
+    pageview,
+    questionview,
+    registry,
+    render,
+    routing,
+    screenview,
+    table_answer,
+)
 from docreader.config import Settings
 from docreader.errors import DocreaderError
+from docreader.ids import parse_document_id
 
 HOST = "127.0.0.1"
 
@@ -389,6 +402,67 @@ def page_open_link(
     return _open_area(settings, port, request, state)
 
 
+# --- the «Документы» tab (feature 12d; contracts/documents-tab.md) ---
+
+
+@dataclass(frozen=True)
+class DocumentArea:
+    """What opening a document shows: its field table and its first page."""
+
+    fields: docview.FieldsTable
+    page: PageArea
+    details: docview.DetailsView
+
+
+def document_open(
+    settings: Settings, port: int, document_id: str, state: PageAreaState | None
+) -> DocumentArea:
+    """Open a document: the field table as `fields` gives it, and the first page (no quote).
+
+    An unknown document raises its `DocreaderError`; a document without fields gives a
+    table whose `message` is the reason. Prints, logs and writes nothing.
+    """
+    seq = parse_document_id(document_id)
+    conn = db.connect(settings)
+    try:
+        view: fieldview.FieldsView | DocreaderError
+        try:
+            view = fieldview.load_fields(conn, seq)
+        except DocreaderError as exc:
+            if registry.find_document(conn, seq) is None:
+                raise
+            view = exc
+        statuses = fieldview.load_statuses(conn, settings, document_id)
+        shown = registry.show_document(conn, settings, seq)
+        row = registry.find_document(conn, seq)
+    finally:
+        conn.close()
+    table = docview.build_fields_table(document_id, view, statuses)
+    assert row is not None  # show_document raised for an unknown document
+    details = docview.build_details(shown, pageview.copy_state(settings, row))
+    return DocumentArea(
+        table, page_show(settings, port, document_id, "", None, state), details
+    )
+
+
+def page_open_number(
+    settings: Settings, port: int, document_id: str, page: int, state: PageAreaState | None
+) -> PageArea:
+    """A row of the pages table: that page of the document, no quote."""
+    return page_show(settings, port, document_id, "", page, state)
+
+
+def documents_load(settings: Settings) -> tuple[docview.DocListRow, ...]:
+    """The rows of the list: registry documents with their party cells and stage words."""
+    conn = db.connect(settings)
+    try:
+        return docview.build_rows(
+            registry.list_documents(conn), table_answer.load_rows(conn, settings)
+        )
+    finally:
+        conn.close()
+
+
 def _wait_for_stop() -> None:
     """Block while the screen serves; Ctrl+C raises KeyboardInterrupt."""
     while True:
@@ -483,6 +557,40 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             with gr.Accordion("Получено", open=False):
                 gr.Markdown(md(view.provenance))
 
+        def draw_table(table: docview.FieldsTable) -> None:
+            md = questionview.md_text
+            link_outputs = [*area_outputs, document, quote]
+            if table.header:
+                gr.Markdown(f"**{md(table.header)}**")
+            if table.statuses_note:
+                gr.Markdown(f"*{md(table.statuses_note)}*")
+            if table.message:
+                gr.Markdown(md(table.message))
+            for group in table.groups:
+                gr.Markdown(f"#### {md(group.title)}")
+                for row in group.rows:
+                    lines = [f"**{md(row.label)}**: {md(row.value)}", f"статус: {md(row.status)}"]
+                    if row.reasons:
+                        lines.append(f"причины: {md(row.reasons)}")
+                    if row.decision:
+                        lines.append(md(row.decision))
+                    if row.quote:
+                        lines.append(f"цитата: «{md(row.quote)}»")
+                    if row.where:
+                        lines.append(f"где: {md(row.where)}")
+                    gr.Markdown("\n\n".join(lines))
+                    if row.link is not None:
+                        field_link = row.link
+
+                        def on_open(state: Any, link: questionview.Link = field_link) -> list[Any]:
+                            result = page_open_link(settings, port, link, state)
+                            doc_text, quote_text = link_fields(link)
+                            return [*draw(result), doc_text, quote_text]
+
+                        gr.Button(f"Открыть: {field_link.label}", size="sm").click(
+                            on_open, inputs=[area_state], outputs=link_outputs
+                        )
+
         with gr.Row():
             with gr.Column(scale=1):
                 with gr.Tabs():
@@ -507,6 +615,36 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                     with gr.Tab("Документы"):
                         area("documents")
                         area("fields")
+                        refresh_button = gr.Button("Обновить", size="sm")
+                        filter_box = gr.Textbox(
+                            label="Отбор",
+                            placeholder="часть номера, имени файла, стороны или состояния",
+                        )
+                        doc_list = gr.Dataframe(
+                            headers=list(docview.LIST_HEADERS), interactive=False, label="Договоры"
+                        )
+                        list_rows = gr.State(())
+                        shown_rows = gr.State(())
+                        review_text = gr.Markdown("")
+                        with gr.Accordion("Сведения о документе", open=False):
+                            details_text = gr.Markdown("")
+                            with gr.Accordion("Страницы", open=False) as pages_box:
+                                pages_table = gr.Dataframe(
+                                    headers=list(docview.PAGE_HEADERS), interactive=False,
+                                    label="Страницы документа",
+                                )
+                        selected = gr.State(None)
+
+                        @gr.render(inputs=[selected])
+                        def draw_fields(chosen: str | None) -> None:
+                            if chosen is None:
+                                return
+                            try:
+                                opened = document_open(settings, port, chosen, None)
+                            except DocreaderError as exc:
+                                gr.Markdown(questionview.md_text(str(exc)))
+                                return
+                            draw_table(opened.fields)
             with gr.Column(scale=1):
                 area("page")
                 with gr.Row():
@@ -582,13 +720,112 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
         prev_button.click(on_prev, inputs=[area_state], outputs=area_outputs)
         next_button.click(on_next, inputs=[area_state], outputs=area_outputs)
 
-        def refresh() -> list[Any]:
+        def not_found_text(text: str | None) -> str:
+            shown = (text or "").strip()
+            return questionview.md_text(f"Ничего не найдено по «{shown}».")
+
+        def list_update(
+            text: str | None,
+        ) -> tuple[tuple[docview.DocListRow, ...], tuple[docview.DocListRow, ...], list[list[str]]]:
+            rows = documents_load(settings)
+            shown = docview.filter_rows(rows, text)
+            return rows, shown, docview.table_cells(shown)
+
+        def on_list_refresh(text: str | None) -> tuple[Any, Any, Any, str]:
+            try:
+                rows, shown, table = list_update(text)
+            except DocreaderError as exc:
+                return gr.update(), gr.update(), gr.update(), questionview.md_text(str(exc))
+            note = not_found_text(text) if rows and not shown else ""
+            return rows, shown, table, note
+
+        def on_filter(
+            rows: tuple[docview.DocListRow, ...], text: str | None
+        ) -> tuple[Any, Any, str]:
+            shown = docview.filter_rows(rows, text)
+            note = not_found_text(text) if rows and not shown else ""
+            return shown, docview.table_cells(shown), note
+
+        def on_select(
+            rows: tuple[docview.DocListRow, ...], text: str | None, event: gr.SelectData, state: Any
+        ) -> list[Any]:
+            # `rows` is the shown (filtered) tuple: the clicked index maps into it
+            index = event.index[0] if isinstance(event.index, list | tuple) else event.index
+            row = rows[index]
+            try:
+                opened = document_open(settings, port, row.document_id, state)
+            except DocreaderError as exc:  # the document was removed: re-read the list
+                try:
+                    fresh, fresh_shown, table = list_update(text)
+                except DocreaderError:
+                    fresh, fresh_shown, table = rows, rows, docview.table_cells(rows)
+                return [
+                    None, questionview.md_text(str(exc)), fresh, fresh_shown, table,
+                    *(gr.update() for _ in select_outputs[5:]),
+                ]
+            details = opened.details
+            md = questionview.md_text
+            return [
+                row.document_id, md(docview.review_line(row)),
+                gr.update(), gr.update(), gr.update(), *draw(opened.page), row.document_id, "",
+                "\n\n".join([md("\n".join(details.lines)), f"Копия: {md(details.copy)}"]),
+                gr.update(label=f"Страницы ({len(details.pages)})"),
+                docview.page_cells(details.pages),
+            ]
+
+        # `from __future__ import annotations` leaves the hint a string Gradio cannot resolve
+        on_select.__annotations__["event"] = gr.SelectData
+        select_outputs = [
+            selected, review_text, list_rows, shown_rows, doc_list, *area_outputs, document, quote,
+            details_text, pages_box, pages_table,
+        ]
+        doc_list.select(
+            on_select, inputs=[shown_rows, filter_box, area_state], outputs=select_outputs
+        )
+        filter_box.change(
+            on_filter, inputs=[list_rows, filter_box],
+            outputs=[shown_rows, doc_list, review_text],
+        )
+        filter_box.submit(
+            on_filter, inputs=[list_rows, filter_box],
+            outputs=[shown_rows, doc_list, review_text],
+        )
+
+        def on_page_row(doc: str | None, event: gr.SelectData, state: Any) -> list[Any]:
+            # the document chosen in the list, not the page view's own «Документ» field:
+            # the analyst may have typed another document there
+            if not doc:
+                return [*draw(_kept(state, "Выберите договор в списке.")), gr.update(),
+                        gr.update()]
+            row = event.row_value
+            result = page_open_number(settings, port, doc, int(row[0]), state)
+            return [*draw(result), doc, ""]
+
+        on_page_row.__annotations__["event"] = gr.SelectData
+        pages_table.select(
+            on_page_row, inputs=[selected, area_state],
+            outputs=[*area_outputs, document, quote],
+        )
+        refresh_button.click(
+            on_list_refresh, inputs=[filter_box],
+            outputs=[list_rows, shown_rows, doc_list, review_text],
+        )
+
+        def refresh(text: str | None) -> list[Any]:
             page, available = load_page_state(settings)
             on = gr.update(interactive=available)
-            return [*(page[n] for n in names), on, on]
+            rows, shown, table = list_update_safe(text)
+            return [*(page[n] for n in names), on, on, rows, shown, table]
+
+        def list_update_safe(text: str | None) -> tuple[Any, Any, Any]:
+            try:
+                return list_update(text)
+            except DocreaderError:  # the database went away: the areas already say so
+                return (), (), []
 
         app.load(
-            refresh, inputs=None, outputs=[*(texts[n] for n in names), *ask_inputs_ui]
+            refresh, inputs=[filter_box],
+            outputs=[*(texts[n] for n in names), *ask_inputs_ui, list_rows, shown_rows, doc_list],
         )
 
     launch_local(app, port, theme=_theme(gr))

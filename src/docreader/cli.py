@@ -754,10 +754,15 @@ def _cmd_outline(args: argparse.Namespace, settings: Settings, conn: psycopg.Con
 def _cmd_fields(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
     seq = parse_document_id(args.id)
     view = fieldview.load_fields(conn, seq)
+    statuses = fieldview.load_statuses(conn, settings, view.document_id)
     if args.json:
-        print(json.dumps(view.to_json(), ensure_ascii=False, indent=2))
+        data = view.to_json()
+        for item in data["fields"]:
+            status = statuses.get(item["field"]) if statuses is not None else None
+            item["status"] = status.to_json() if status is not None else None
+        print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
-        print(render_fields_text(view))
+        print(render_fields_text(view, statuses))
     return 0
 
 

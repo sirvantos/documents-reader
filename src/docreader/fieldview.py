@@ -12,6 +12,8 @@ from datetime import datetime
 import psycopg
 from psycopg.rows import dict_row
 
+from docreader import checks
+from docreader.config import Settings
 from docreader.errors import UserError
 from docreader.fields import PROTOTYPE_FIELDS
 from docreader.ids import format_clause_id
@@ -44,6 +46,22 @@ class FieldView:
 
 
 @dataclass(frozen=True)
+class FieldStatusView:
+    """The stored status of a field and the analyst's decision on it (feature 12d, R-2)."""
+
+    status: str
+    reasons: tuple[str, ...]
+    decision: str | None  # confirm / correct / absent
+    decision_value: str | None  # the corrected value of a `correct` decision
+    decision_holds: bool  # False when the system value changed after the decision
+
+    def to_json(self) -> dict:
+        data = asdict(self)
+        data["reasons"] = list(self.reasons)
+        return data
+
+
+@dataclass(frozen=True)
 class FieldsView:
     document_id: str
     state: str
@@ -53,6 +71,9 @@ class FieldsView:
     model: str | None
     prompt_version: str | None
     fields: list[FieldView]  # the six prototype fields in catalog order
+    # the text sum the values were taken from (equal to the current one); the default only
+    # serves hand-built views in render tests
+    text_sha256: str = ""
 
     def to_json(self) -> dict:
         def item(f: FieldView) -> dict:
@@ -65,10 +86,46 @@ class FieldsView:
             "state": self.state,
             "reason": self.reason,
             "run_id": self.run_id,
+            "text_sha256": self.text_sha256,
             "model": self.model,
             "prompt_version": self.prompt_version,
             "fields": [item(f) for f in self.fields],
         }
+
+
+def load_statuses(
+    conn: psycopg.Connection, settings: Settings, document_id: str
+) -> dict[str, FieldStatusView] | None:
+    """Statuses of the six fields; None when checks were not run or are stale (R-2)."""
+    stored = checks.stored_status(conn, document_id)
+    run_row = conn.execute(
+        "SELECT max(run_id) FROM field_value WHERE document_id = %s", (document_id,)
+    ).fetchone()
+    if stored is None or run_row is None or run_row[0] is None:
+        return None
+    if checks.is_stale(stored, extraction_run_id=run_row[0], settings=settings.checks):
+        return None
+    decisions = {
+        field: (kind, value_text)
+        for field, kind, value_text in conn.execute(
+            "SELECT field, kind, value_text FROM field_decision WHERE document_id = %s",
+            (document_id,),
+        )
+    }
+    result: dict[str, FieldStatusView] = {}
+    for field, status, reasons, flags in conn.execute(
+        "SELECT field, status, reasons, flags FROM field_status WHERE document_id = %s",
+        (document_id,),
+    ):
+        kind, value_text = decisions.get(field, (None, None))
+        result[field] = FieldStatusView(
+            status=status,
+            reasons=tuple(reasons),
+            decision=kind,
+            decision_value=value_text if kind == "correct" else None,
+            decision_holds=checks.SYSTEM_CHANGED_FLAG not in flags,
+        )
+    return result
 
 
 def load_fields(conn: psycopg.Connection, seq: int) -> FieldsView:
@@ -156,6 +213,7 @@ def load_fields(conn: psycopg.Connection, seq: int) -> FieldsView:
         reason=reason,
         run_id=run_id,
         run_started_at=run["started_at"],
+        text_sha256=found[0],
         model=run["model"],
         prompt_version=run["prompt_version"],
         fields=views,

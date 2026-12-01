@@ -26,6 +26,7 @@ JSON_KEYS = {
     "field", "label", "result", "value_text", "value_normalized", "quote", "quote_start",
     "quote_end", "clause_id", "page", "pages", "low_quality", "reason", "proposed_value",
     "proposed_quote", "proposed_clause",
+    "status",  # feature 12d (research R-2): the status of feature 06, or null
 }
 
 
