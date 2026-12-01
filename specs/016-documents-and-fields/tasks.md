@@ -126,7 +126,7 @@ US3 (сведения, P2), US4 (отбор, P3). Расширения общи�
 
 - [X] T019 [P] [sonnet] Docs: `README.md` — the «Документы» tab of `docreader ui` (12d) and the new lines of `fields` (statuses, decisions) and `show` (runs); screen line «…, вопросы и ответы (12c), документы и поля (12d), области — 12e–12g»; `CLAUDE.md` «Commands» — the `ui` paragraph: the «Документы» tab shows file names, values and quotes of contracts, so with real contracts it is never sent or screenshotted to the agent; the `fields` paragraph: output now has statuses and decisions (still contract text, never sent for real contracts); `docs/tech-context.md` row «Экран для аналитика» — 12d done
 - [X] T020 [opus] Run quickstart А1–А2 on this server (throwaway data dir, `docreader_demo`, `DOCREADER_FORBID_MODELS=1`), fix what fails test-first; record the results in `specs/016-documents-and-fields/quickstart.md` «Итоги А»; `scripts/check.sh` and `docker compose run --rm tests` pass
-- [ ] T021 [analyst] Quickstart Б1–Б4 on the Mac (commands with the env inline, not `drb`, for Б1–Б3); the agent records the answers in `quickstart.md` «Итоги Б» and in `docs/tech-context.md`
+- [X] T021 [analyst] Quickstart Б1–Б4 on the Mac (commands with the env inline, not `drb`, for Б1–Б3); the agent records the answers in `quickstart.md` «Итоги Б» and in `docs/tech-context.md`
 
 ---
 
