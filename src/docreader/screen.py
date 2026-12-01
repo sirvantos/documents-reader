@@ -720,17 +720,18 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
         prev_button.click(on_prev, inputs=[area_state], outputs=area_outputs)
         next_button.click(on_next, inputs=[area_state], outputs=area_outputs)
 
-        def not_found_text(text: str) -> str:
-            return questionview.md_text(f"Ничего не найдено по «{text.strip()}».")
+        def not_found_text(text: str | None) -> str:
+            shown = (text or "").strip()
+            return questionview.md_text(f"Ничего не найдено по «{shown}».")
 
         def list_update(
-            text: str,
+            text: str | None,
         ) -> tuple[tuple[docview.DocListRow, ...], tuple[docview.DocListRow, ...], list[list[str]]]:
             rows = documents_load(settings)
             shown = docview.filter_rows(rows, text)
             return rows, shown, docview.table_cells(shown)
 
-        def on_list_refresh(text: str) -> tuple[Any, Any, Any, str]:
+        def on_list_refresh(text: str | None) -> tuple[Any, Any, Any, str]:
             try:
                 rows, shown, table = list_update(text)
             except DocreaderError as exc:
@@ -739,14 +740,14 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             return rows, shown, table, note
 
         def on_filter(
-            rows: tuple[docview.DocListRow, ...], text: str
+            rows: tuple[docview.DocListRow, ...], text: str | None
         ) -> tuple[Any, Any, str]:
             shown = docview.filter_rows(rows, text)
             note = not_found_text(text) if rows and not shown else ""
             return shown, docview.table_cells(shown), note
 
         def on_select(
-            rows: tuple[docview.DocListRow, ...], text: str, event: gr.SelectData, state: Any
+            rows: tuple[docview.DocListRow, ...], text: str | None, event: gr.SelectData, state: Any
         ) -> list[Any]:
             # `rows` is the shown (filtered) tuple: the clicked index maps into it
             index = event.index[0] if isinstance(event.index, list | tuple) else event.index
@@ -810,13 +811,13 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             outputs=[list_rows, shown_rows, doc_list, review_text],
         )
 
-        def refresh(text: str) -> list[Any]:
+        def refresh(text: str | None) -> list[Any]:
             page, available = load_page_state(settings)
             on = gr.update(interactive=available)
             rows, shown, table = list_update_safe(text)
             return [*(page[n] for n in names), on, on, rows, shown, table]
 
-        def list_update_safe(text: str) -> tuple[Any, Any, Any]:
+        def list_update_safe(text: str | None) -> tuple[Any, Any, Any]:
             try:
                 return list_update(text)
             except DocreaderError:  # the database went away: the areas already say so

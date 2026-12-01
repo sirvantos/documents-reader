@@ -434,8 +434,9 @@ def test_filter_searches_the_whole_shown_row(text: str, ids: list[str]) -> None:
     assert [r.document_id for r in docview.filter_rows(filter_rows_fixture(), text)] == ids
 
 
-@pytest.mark.parametrize("text", ["", "   "])
-def test_empty_filter_keeps_every_row_in_order(text: str) -> None:
+# None: Gradio sends a Textbox that was never typed in as None on page load (quickstart Б1)
+@pytest.mark.parametrize("text", ["", "   ", None])
+def test_empty_filter_keeps_every_row_in_order(text: str | None) -> None:
     rows = filter_rows_fixture()
     assert docview.filter_rows(rows, text) == rows
 

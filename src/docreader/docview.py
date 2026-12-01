@@ -219,9 +219,12 @@ def table_cells(rows: Sequence[DocListRow]) -> list[list[str]]:
     ]
 
 
-def filter_rows(rows: Sequence[DocListRow], text: str) -> tuple[DocListRow, ...]:
-    """Rows whose shown text contains `text` (case-insensitive); blank text keeps every row."""
-    needle = text.strip().casefold()
+def filter_rows(rows: Sequence[DocListRow], text: str | None) -> tuple[DocListRow, ...]:
+    """Rows whose shown text contains `text` (case-insensitive).
+
+    Blank or `None` text (Gradio passes `None` on page load) keeps every row.
+    """
+    needle = (text or "").strip().casefold()
     if not needle:
         return tuple(rows)
     shown = table_cells(rows)
