@@ -533,9 +533,14 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
 
         def on_ask(
             text: str, doc: str, entries: list[QuestionEntry]
-        ) -> tuple[list[QuestionEntry], str]:
+        ) -> tuple[list[QuestionEntry], str, Any, Any]:
+            # the answer or the reason, and the input on again in the same step (spec 2.2):
+            # a separate step after this one did not turn it on in the browser (quickstart
+            # Б3, 2026-12-01); a server still down gives its reason on the next question,
+            # only a page load without the services leaves the input off
             result = question_ask(settings, text, doc, entries)
-            return result.history, questionview.md_text(result.status)
+            on = gr.update(interactive=True)
+            return result.history, questionview.md_text(result.status), on, on
 
         ask_inputs = [question_box, question_doc, history]
         ask_inputs_ui = [question_box, ask_button]
@@ -544,20 +549,13 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             off = gr.update(interactive=False)
             return off, off, "Ответ формируется…"
 
-        def on_ready() -> tuple[Any, Any]:
-            # after an answer or an error the input is always available again (spec 2.2):
-            # a server still down gives its reason on the next question; only a page load
-            # without the services leaves the input off (quickstart Б3, 2026-12-01)
-            on = gr.update(interactive=True)
-            return on, on
-
         for trigger in (ask_button.click, question_box.submit):
             trigger(
                 on_busy, inputs=None, outputs=[*ask_inputs_ui, ask_status], queue=False
             ).then(
-                on_ask, inputs=ask_inputs, outputs=[history, ask_status],
+                on_ask, inputs=ask_inputs, outputs=[history, ask_status, *ask_inputs_ui],
                 concurrency_limit=1, concurrency_id="model",
-            ).then(on_ready, inputs=None, outputs=ask_inputs_ui, queue=False)
+            )
 
         show_inputs = [document, quote, page_number, area_state]
         show_button.click(on_show, inputs=show_inputs, outputs=area_outputs)

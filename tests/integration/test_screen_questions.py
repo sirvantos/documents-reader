@@ -425,12 +425,14 @@ def test_the_open_page_is_not_an_input_of_the_question() -> None:
 # --- T010: the event chain (research R-5, R-6) ------------------------------------------
 
 
-def test_screen_config_has_the_ask_chain_of_three_steps(
+def test_screen_config_has_the_ask_chain_of_two_steps(
     cli_env: Callable[[str], None], database_url: str, start_ui
 ) -> None:
-    # Gradio 6.32.0 does not put `concurrency_limit` / `concurrency_id` into /config
-    # (BlockFunction.get_config), so the test checks the shape of the chain: an unqueued
-    # step, then the queued `on_ask`, then an unqueued step, for the button and for Enter.
+    """An unqueued `on_busy` turns the input off; the queued `on_ask` itself turns it on
+    again with the answer or the reason (spec 2.2). A third step after `on_ask` did not
+    turn the input on in the browser (quickstart Б3 on the Mac, 2026-12-01), so nothing
+    may depend on a step after it. Gradio 6.32.0 does not put `concurrency_limit` /
+    `concurrency_id` into /config; the queue is covered by the module lock tests."""
     import json
 
     cli_env(database_url)
@@ -441,17 +443,24 @@ def test_screen_config_has_the_ask_chain_of_three_steps(
     finally:
         assert run.stop() == 0
     assert status == 200
-    deps = {d["id"]: d for d in json.loads(body)["dependencies"]}
+    config = json.loads(body)
+    ids = {
+        (c["type"], c.get("props", {}).get("label") or c.get("props", {}).get("value")):
+        c["id"]
+        for c in config["components"]
+    }
+    question, button = ids[("textbox", "Вопрос")], ids[("button", "Спросить")]
+    deps = {d["id"]: d for d in config["dependencies"]}
     chains = 0
     for dep in deps.values():
         if not dep["api_name"].startswith("on_ask"):
             continue
         assert dep["queue"] is True
-        first = next(d for d in deps.values() if d["id"] == dep["trigger_after"])
+        assert {question, button} <= set(dep["outputs"])
+        first = deps[dep["trigger_after"]]
         assert first["api_name"].startswith("on_busy") and first["queue"] is False
-        last = [d for d in deps.values() if d["trigger_after"] == dep["id"]]
-        assert [d["api_name"][:8] for d in last] == ["on_ready"]
-        assert last[0]["queue"] is False
+        assert {question, button} <= set(first["outputs"])
+        assert [d for d in deps.values() if d["trigger_after"] == dep["id"]] == []
         chains += 1
     assert chains == 2  # «Спросить» and Enter in «Вопрос»
 
