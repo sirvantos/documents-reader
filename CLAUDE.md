@@ -214,7 +214,8 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   (`DOCREADER_FORBID_MODELS`). `uv run docreader fields ID` — the fields of one contract with
   values and quotes. Output of `extract` (ids, states, field names, counts, reasons) may be
   sent to the agent; output of `fields` contains contract text, so on real contracts it is
-  never sent. Recordings of model answers: `python -m tests.synthetic.record_extraction`
+  never sent; it now also prints each field's status and the analyst's decision (still contract
+  text). Recordings of model answers: `python -m tests.synthetic.record_extraction`
   (synthetic files only; on the Mac, where the model runs).
 - `uv run docreader index [ID…] [--all]` — cuts parsed contracts into passages (one per parse
   record with own text, the tail only up to the first «Приложение» line) and builds the word
@@ -259,8 +260,9 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   query (count, condition, list), the program validates and runs it over all contracts, and the
   answer lists the contracts not counted by reason. It needs the language model (`[extraction]`
   in `settings.toml`, `[table]` for its own values: `max_tokens`, `max_retries`, `list_rows`), on
-  the Mac only; stops with exit 2 here (`DOCREADER_FORBID_MODELS`). Nothing is written to the
-  database. Its output contains contract values, so on real contracts only the first line of the
+  the Mac only; stops with exit 2 here (`DOCREADER_FORBID_MODELS`). Values extracted from a text
+  that has changed since count as stale and are listed among the contracts not counted. Nothing
+  is written to the database. Its output contains contract values, so on real contracts only the first line of the
   text output (outcome, counts, retries, time) may be sent to the agent, never the rest and never
   `--json`. `scripts/make_table_questions.py` builds the questions file (its printed counts may be
   sent); `scripts/quickstart_table.py --questions FILE` runs the measurement on the analyst's
@@ -317,6 +319,8 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   the three model servers (language model, search model, reranker; Mac only); on this server
   the questions are unavailable (`DOCREADER_FORBID_MODELS`, the field and button are inactive).
   Its answers are contract text, so with real contracts the page is never sent or screenshotted
-  to the agent (the address line still may be).
+  to the agent (the address line still may be). The «Документы» tab (feature 12d) shows file
+  names, field values and quotes of contracts, so with real contracts the page is never sent or
+  screenshotted to the agent (the address line still may be).
 - On this dev server, manual CLI runs use a throwaway data dir and database
   (`docreader_demo`), never `~/docreader-data` or the `docreader` database (see tasks T050).
