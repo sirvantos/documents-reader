@@ -114,7 +114,7 @@ MVP — US1 + US2 (минимальная версия файла фичи).
 
 - [X] T013 [P] [sonnet] Docs: `README.md` — the questions window of `docreader ui` (screen line «веб-экран: каркас (12a), просмотр страницы (12b), вопросы и ответы (12c), области — 12d–12g»); `CLAUDE.md` «Commands», `docreader ui` paragraph — the «Вопросы» tab answers as `ask` (feature 12c) with the three model servers, on this server the questions are unavailable (`DOCREADER_FORBID_MODELS`); its answers are contract text, so with real contracts the page is never sent or screenshotted; `docs/tech-context.md`, row «Экран для аналитика» — area 12c done
 - [X] T014 [opus] Run quickstart А1–А2 on this server (throwaway data dir, `docreader_demo`, `DOCREADER_FORBID_MODELS=1`), fix what fails test-first; record the results (да/нет per item) in `specs/015-question-window/quickstart.md`, section «Итоги А»; `scripts/check.sh` and `docker compose run --rm tests` pass
-- [ ] T015 [analyst] Quickstart Б1–Б5 on the Mac; the agent records the answers (да/нет, times of Б5) in `specs/015-question-window/quickstart.md` «Итоги Б» and in `docs/tech-context.md`, row «Экран для аналитика»
+- [X] T015 [analyst] Quickstart Б1–Б5 on the Mac; the agent records the answers (да/нет, times of Б5) in `specs/015-question-window/quickstart.md` «Итоги Б» and in `docs/tech-context.md`, row «Экран для аналитика»
 
 ---
 
