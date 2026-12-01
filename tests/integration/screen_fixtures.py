@@ -109,7 +109,8 @@ def wait_ready(run: Running) -> None:
         if not run.thread.is_alive():
             pytest.fail(f"ui exited early: {run.result} {run.err.getvalue()!r}")
         try:
-            if get(run.url + "/", timeout=2)[0] == 200:
+            # the address line is printed right after the server starts answering
+            if get(run.url + "/", timeout=2)[0] == 200 and run.out.getvalue():
                 return
         except (urllib.error.URLError, ConnectionError, TimeoutError):
             pass

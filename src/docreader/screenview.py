@@ -74,6 +74,10 @@ PAGE_HINT = (
     "Введите номер документа (например D-0001) и, если нужно, цитату: её текст"
     " или диапазон вида #1234-1302."
 )
+QUESTIONS_HINT = (
+    "Введите вопрос о договорах. Договор — необязательно: номер вида D-0001,"
+    " пусто — все договоры."
+)
 _READY = {"page": PAGE_HINT}  # areas already built, with what they say before any input
 
 
@@ -116,7 +120,7 @@ def questions_ready(statuses: list[ServiceStatus]) -> bool:
 
 def _questions_area(statuses: list[ServiceStatus]) -> tuple[AreaState, str]:
     if questions_ready(statuses):
-        return AreaState.PLACEHOLDER, "Появится в фиче 12c"
+        return AreaState.READY, QUESTIONS_HINT
     parts = [
         f"{SERVICE_NAMES.get(s.service, s.service)} — {s.message}"
         for s in statuses

@@ -313,6 +313,10 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   so with real contracts it is never sent or screenshotted to the agent. The right column now
   shows contract pages with the quote highlighted (feature 12b): the page image is contract
   text too, so with real contracts it is never sent or screenshotted to the agent (the address
-  line still may be).
+  line still may be). The «Вопросы» tab answers questions as `ask` does (feature 12c) and needs
+  the three model servers (language model, search model, reranker; Mac only); on this server
+  the questions are unavailable (`DOCREADER_FORBID_MODELS`, the field and button are inactive).
+  Its answers are contract text, so with real contracts the page is never sent or screenshotted
+  to the agent (the address line still may be).
 - On this dev server, manual CLI runs use a throwaway data dir and database
   (`docreader_demo`), never `~/docreader-data` or the `docreader` database (see tasks T050).
