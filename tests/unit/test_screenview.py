@@ -47,15 +47,19 @@ def test_empty_registry_shows_no_data_with_add_hint() -> None:
     assert areas["questions"].state == "ready"  # feature 12c
 
 
-def test_with_documents_areas_are_placeholders_naming_their_feature() -> None:
+def test_with_documents_every_area_is_built() -> None:
+    # 12b, 12c and 12d built the last placeholders of 12a
     view = build_screen_view(3, [])
     assert view.documents == 3
     for a in view.areas:
-        if a.area in ("page", "questions"):  # built in 12b and 12c: see the tests below
-            continue
-        assert a.state == "placeholder", a.area
-        assert a.feature in a.message, a.area
+        assert a.state == "ready", a.area
         assert ADD_HINT not in a.message, a.area
+
+
+def test_documents_areas_have_their_hints() -> None:  # feature 12d
+    areas = _areas(build_screen_view(3, []))
+    assert areas["documents"].message == "Выберите договор в списке."
+    assert areas["fields"].message == "Таблица полей выбранного договора."
 
 
 def test_view_is_rebuilt_not_cached() -> None:

@@ -43,7 +43,7 @@ if TYPE_CHECKING:
         ShownRecord,
     )
     from docreader.extraction import ExtractedDocument, ExtractRun
-    from docreader.fieldview import FieldsView, FieldView
+    from docreader.fieldview import FieldStatusView, FieldsView, FieldView
     from docreader.gold import FieldCounts, LoadReport, ParsedGold
     from docreader.indexing import IndexedDocument, IndexRun
     from docreader.outcomes import CaseChange, FieldTotals, OutcomeCounts
@@ -244,6 +244,13 @@ _STAGE_NAMES = {
     Stage.CHECKS: "Проверки",
     Stage.INDEXING: "Индексация",
 }
+
+
+def stage_name(stage: str) -> str:
+    """The stage's name as `show` prints it."""
+    return _STAGE_NAMES[Stage(stage)]
+
+
 _LIST_HEADER = [
     "ID", "Имя", "Стр.", "Текст", "Скан", "Скан+т",
     "Распозн.", "Чтение", "Структура", "Извлеч.", "Проверки", "Индекс.",
@@ -304,7 +311,7 @@ def _decimal_text(value: float) -> str:
     return f"{value:.2f}".replace(".", ",")
 
 
-def _recognition_text(rec: dict) -> str:
+def recognition_text(rec: dict) -> str:
     if rec["error"]:
         return f"ошибка распознавания: {rec['error']}"
     quality = "—" if rec["quality"] is None else _decimal_text(rec["quality"])
@@ -318,7 +325,8 @@ def _share_text(share: float | None) -> str:
     return "—" if share is None else f"{share * 100:.0f}%"
 
 
-def render_show_text(doc: dict) -> str:
+def show_head_lines(doc: dict) -> list[str]:
+    """The lines of `show` before the blank line and «Страницы:» (document and stages)."""
     kinds = doc["page_kinds"]
     lines = [
         f"{doc['id']}  {doc['original_name']}",
@@ -342,15 +350,26 @@ def render_show_text(doc: dict) -> str:
         line = f"  {_STAGE_NAMES[stage]}: {STATE_LABELS.get(info['state'], info['state'])}"
         if info["reason"]:
             line += f" — {info['reason']}"
+        run = info.get("run")
+        if run:
+            label = f", метка {run['label']}" if run["label"] else ""
+            line += (
+                f" (запуск {run['id']}, {_minute_text(run['started_at'])},"
+                f" версия {run['code_version']}{label})"
+            )
         lines.append(line)
-    lines += ["", "Страницы:"]
+    return lines
+
+
+def render_show_text(doc: dict) -> str:
+    lines = [*show_head_lines(doc), "", "Страницы:"]
     for page in doc["pages"]:
         lines.append(
             f"  {page['page_number']}  {KIND_LABELS[page['kind']]}"
             f"  символов {page['char_count']}"
             f"  изображения {page['image_coverage'] * 100:.0f}%"
             f"  невидимый текст {_share_text(page['invisible_text_share'])}"
-            + (f"  {_recognition_text(page['recognition'])}" if page.get("recognition") else "")
+            + (f"  {recognition_text(page['recognition'])}" if page.get("recognition") else "")
         )
     return "\n".join(lines)
 
@@ -1066,6 +1085,51 @@ def _one_line(text: str) -> str:
     return text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
 
 
+_STATUS_WORDS = {
+    "accepted": "принято",
+    "needs_review": "требует просмотра",
+    "rejected": "отклонено",
+    "not_found": "не найдено",
+}
+_DECISION_WORDS = {
+    "confirm": "подтверждено",
+    "absent": "в договоре нет",
+}
+NO_STATUSES_NOTE = "Статусы: проверки не выполнены или устарели — docreader check {id}"
+
+
+def status_word(status: str) -> str:
+    """The Russian word of a field status of feature 06 (shared with the screen, 12d)."""
+    return _STATUS_WORDS.get(status, status)
+
+
+def one_line(text: str) -> str:
+    """A quote on one line (shared with the screen, 12d)."""
+    return _one_line(text)
+
+
+def field_status_line(status: FieldStatusView) -> str:
+    """`статус: …` line of a field (feature 12d); reasons joined with «; »."""
+    line = f"статус: {status_word(status.status)}"
+    if status.reasons:
+        line += " — " + "; ".join(status.reasons)
+    return line
+
+
+def field_decision_line(status: FieldStatusView) -> str | None:
+    """`решение аналитика: …` line, or None when the field has no decision (feature 12d)."""
+    if status.decision is None:
+        return None
+    if status.decision == "correct":
+        word = f"исправлено на «{status.decision_value or ''}»"
+    else:
+        word = _DECISION_WORDS.get(status.decision, status.decision)
+    line = f"решение аналитика: {word}"
+    if not status.decision_holds:
+        line += " — принято на прежнем значении системы и не действует"
+    return line
+
+
 def _field_block(view: FieldsView, field: FieldView) -> list[str]:
     """Lines of one field in `fields` output (contracts/cli.md «docreader fields»)."""
     word = _FIELDS_RESULT_WORDS.get(field.result, field.result)
@@ -1104,23 +1168,40 @@ def _field_block(view: FieldsView, field: FieldView) -> list[str]:
     return [f"{head}{field.reason or ''}"]
 
 
-def render_fields_text(view: FieldsView) -> str:
-    """Text of `docreader fields` (contracts/cli.md «docreader fields»)."""
+def fields_header(view: FieldsView) -> str:
+    """The first line of `docreader fields`: the extraction run, model, prompt and state."""
     state_word = _FIELDS_STATE_WORDS.get(view.state, view.state)
     started = view.run_started_at.strftime("%Y-%m-%d")
-    header = (
+    return (
         f"{view.document_id} — извлечение от {started} "
         f"(запуск {view.run_id}, модель {view.model or '—'}, "
         f"подсказка {view.prompt_version or '—'}), {state_word}"
     )
-    lines = [header]
+
+
+_OMITTED: dict[str, FieldStatusView] = {}  # sentinel: the caller shows no status part at all
+
+
+def render_fields_text(
+    view: FieldsView, statuses: dict[str, FieldStatusView] | None = _OMITTED
+) -> str:
+    """Text of `docreader fields` (contracts/cli.md «docreader fields»)."""
+    lines = [fields_header(view)]
     if view.reason is not None:
         lines.append(f"  {view.reason}")
     if not view.fields:
         return "\n".join(lines)
+    if statuses is None:  # checks not run or stale; the sentinel shows nothing
+        lines.append(NO_STATUSES_NOTE.format(id=view.document_id))
     lines.append("")
     for field in view.fields:
         lines.extend(_field_block(view, field))
+        status = statuses.get(field.field) if statuses is not None else None
+        if status is not None:
+            lines.append(_FIELDS_INDENT + field_status_line(status))
+            decision = field_decision_line(status)
+            if decision is not None:
+                lines.append(_FIELDS_INDENT + decision)
     return "\n".join(lines)
 
 
@@ -2167,6 +2248,13 @@ _TABLE_STATE_WORD = {
     CellState.NO_EXTRACTION: "поля не извлечены",
     CellState.CHECKS_STALE: "проверки не выполнены или устарели",
 }
+
+
+def table_state_word(state: CellState) -> str:
+    """The mark of a table cell without a counted value, as `ask-table` prints it."""
+    return _TABLE_STATE_WORD[state]
+
+
 _TABLE_HEAD = {
     "refused": "отказ",
     "clarify": "нужно уточнение",

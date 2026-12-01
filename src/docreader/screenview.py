@@ -78,7 +78,10 @@ QUESTIONS_HINT = (
     "Введите вопрос о договорах. Договор — необязательно: номер вида D-0001,"
     " пусто — все договоры."
 )
-_READY = {"page": PAGE_HINT}  # areas already built, with what they say before any input
+DOCUMENTS_HINT = "Выберите договор в списке."
+FIELDS_HINT = "Таблица полей выбранного договора."
+# areas already built, with what they say before any input
+_READY = {"page": PAGE_HINT, "documents": DOCUMENTS_HINT, "fields": FIELDS_HINT}
 
 
 def _probe(service: str, load: Callable[[], Any]) -> ServiceStatus:

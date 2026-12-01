@@ -167,11 +167,24 @@ def _page_kind_counts(rows: Sequence[tuple[str, str]]) -> dict[str, dict[str, in
 def _stages_by_document(conn: psycopg.Connection, doc_ids: list[str]) -> dict[str, dict]:
     by_doc: dict[str, dict] = {doc_id: {} for doc_id in doc_ids}
     rows = conn.execute(
-        "SELECT document_id, stage, state, reason FROM stage_status WHERE document_id = ANY(%s)",
+        "SELECT s.document_id, s.stage, s.state, s.reason,"
+        " r.id, r.started_at, r.code_version, r.label"
+        " FROM stage_status s LEFT JOIN run r ON r.id = s.run_id"
+        " WHERE s.document_id = ANY(%s)",
         (doc_ids,),
     ).fetchall()
-    for doc_id, stage, state, reason in rows:
-        by_doc[doc_id][stage] = {"state": state, "reason": reason}
+    for doc_id, stage, state, reason, run_id, started_at, code_version, label in rows:
+        run = (
+            None
+            if run_id is None
+            else {
+                "id": run_id,
+                "started_at": started_at.isoformat(),
+                "code_version": code_version,
+                "label": label,
+            }
+        )
+        by_doc[doc_id][stage] = {"state": state, "reason": reason, "run": run}
     return {
         doc_id: {stage: found[stage] for stage in STAGES if stage in found}
         for doc_id, found in by_doc.items()
