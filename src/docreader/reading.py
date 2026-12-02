@@ -9,7 +9,7 @@ A failing document gets the state `failed` and the others go on.
 from __future__ import annotations
 
 import importlib.metadata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -97,7 +97,10 @@ def load_dictionary() -> tuple[WordCheck, str]:
 
 
 def _select_documents(
-    conn: psycopg.Connection, seqs: Sequence[int] | None, all_documents: bool
+    conn: psycopg.Connection,
+    seqs: Sequence[int] | None,
+    all_documents: bool,
+    only: Collection[str] | None = None,
 ) -> list[dict]:
     base = "SELECT d.id, d.seq, d.copy_path, d.page_count FROM document d"
     with conn.cursor(row_factory=dict_row) as cur:
@@ -116,11 +119,13 @@ def _select_documents(
             return [found[seq] for seq in dict.fromkeys(seqs)]
         if all_documents:
             return cur.execute(base + " ORDER BY d.seq").fetchall()
-        return cur.execute(
+        due = cur.execute(
             base + " JOIN stage_status s ON s.document_id = d.id AND s.stage = %s"
             " WHERE s.state = ANY(%s) ORDER BY d.seq",
             (Stage.READING, [State.PENDING, State.FAILED]),
         ).fetchall()
+        allowed = set(stages.narrow_to([d["id"] for d in due], only))
+        return [d for d in due if d["id"] in allowed]
 
 
 # --- reading the copy --------------------------------------------------------------------
@@ -441,11 +446,15 @@ def read_documents(
     *,
     all_documents: bool = False,
     label: str | None = None,
+    only: Collection[str] | None = None,
+    on_document: Callable[[str, int, int], None] | None = None,
 ) -> dict:
     """Read the chosen documents; return the result per contracts/cli.md.
 
     Selection: `seqs` given → those documents in any state; `all_documents` → every
-    document; neither → documents whose `reading` stage is `pending` or `failed`.
+    document; neither → documents whose `reading` stage is `pending` or `failed`, limited to
+    `only` when given (an explicit selection with `only` is a ValueError). `on_document(id,
+    number, total)` is called before each document is read.
 
     Result: `{"run_id": int | None, "documents": [{"id", "pages", "state", "reason",
     "text_changed", "flags": {code: [page, ...]}}], "totals": {"done", "needs_review",
@@ -453,7 +462,8 @@ def read_documents(
     """
     if seqs and all_documents:
         raise UserError("Нельзя указать --all вместе с идентификаторами")
-    docs = _select_documents(conn, seqs, all_documents)
+    stages.reject_only_with_explicit(only, seqs=seqs, all_documents=all_documents)
+    docs = _select_documents(conn, seqs, all_documents, only)
 
     result: dict = {
         "run_id": None,
@@ -470,7 +480,9 @@ def read_documents(
     run_id = runs.start_run(conn, stages.RunStage.READING, run_settings, label)
     result["run_id"] = run_id
     try:
-        for doc in docs:
+        for number, doc in enumerate(docs, 1):
+            if on_document is not None:
+                on_document(doc["id"], number, len(docs))
             entry = _read_document(conn, settings, run_id, doc, is_known)
             result["documents"].append(entry)
             result["totals"][entry["state"]] += 1

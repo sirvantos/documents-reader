@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field
 
 import psycopg
@@ -104,7 +104,10 @@ _STATUS = (
 
 
 def _select(
-    conn: psycopg.Connection, seqs: Sequence[int] | None, all_documents: bool
+    conn: psycopg.Connection,
+    seqs: Sequence[int] | None,
+    all_documents: bool,
+    only: Collection[str] | None = None,
 ) -> tuple[list[str], list[SkippedDocument]]:
     """Documents to extract, in order, and the named ones that are not available (R-9)."""
     params = {"pending": State.PENDING, "structure": Stage.STRUCTURE}
@@ -149,7 +152,7 @@ def _select(
         )
     }
     # every document has a stage_status row per stage from intake (stages.create_pending)
-    return [row[0] for row in ready if row[0] in todo], []
+    return stages.narrow_to([row[0] for row in ready if row[0] in todo], only), []
 
 
 def _error_reason(exc: Exception) -> str:
@@ -291,17 +294,22 @@ def extract_documents(
     *,
     all_documents: bool = False,
     label: str | None = None,
+    only: Collection[str] | None = None,
+    on_document: Callable[[str, int, int], None] | None = None,
 ) -> ExtractRun:
     """Extract the chosen documents (contracts/cli.md «docreader extract»); T017.
 
     `seqs` → those documents if available (others skipped with a reason);
     `all_documents` → every available document; neither → available documents whose
-    `extraction` stage is `pending` or `failed`. Nothing to extract → `run_id` None.
+    `extraction` stage is `pending` or `failed`, limited to `only` when given (an explicit
+    selection with `only` is a ValueError). Nothing to extract → `run_id` None.
+    `on_document(id, number, total)` is called before each document is extracted.
     A stopped model server ends the run with `stopped` set; the caller exits with code 2.
     """
     if seqs and all_documents:
         raise UserError("Нельзя указать --all вместе с идентификаторами")
-    chosen, skipped = _select(conn, seqs, all_documents)
+    stages.reject_only_with_explicit(only, seqs=seqs, all_documents=all_documents)
+    chosen, skipped = _select(conn, seqs, all_documents, only)
     result = ExtractRun(skipped=skipped)
     if not chosen:
         return result
@@ -321,7 +329,9 @@ def extract_documents(
     result.model = settings.extraction.model
     result.prompt_version = extraction_prompt.PROMPT_VERSION
     try:
-        for doc_id in chosen:
+        for number, doc_id in enumerate(chosen, 1):
+            if on_document is not None:
+                on_document(doc_id, number, len(chosen))
             _extract_document(conn, settings, client, run_id, doc_id, result)
             if result.stopped:
                 break

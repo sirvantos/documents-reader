@@ -18,7 +18,11 @@ from typing import TYPE_CHECKING, Any
 
 from docreader.config import RecognitionSettings
 from docreader.errors import EnvironmentProblem
-from docreader.guards import FORBID_MODELS_ENV, models_forbidden  # noqa: F401 - FORBID_MODELS_ENV re-exported
+from docreader.guards import (  # noqa: F401 - FORBID_MODELS_ENV re-exported
+    FORBID_MODELS_ENV,
+    ModelsForbidden,
+    models_forbidden,
+)
 from docreader.ocr import EngineLine, EngineOutput, PixelBox, RecognitionEngine
 
 if TYPE_CHECKING:
@@ -220,7 +224,7 @@ def load_engine(settings: RecognitionSettings, data_dir: Path) -> RecognitionEng
             f"Неизвестный движок распознавания «{name}» — известные: {known}"
         )
     if models_forbidden():
-        raise EnvironmentProblem(
+        raise ModelsForbidden(
             "На этой машине движок распознавания не запускается (DOCREADER_FORBID_MODELS)"
         )
     os.environ.update(OFFLINE_ENV)

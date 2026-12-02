@@ -26,7 +26,7 @@ import httpx2
 
 from docreader.config import RerankerSettings, is_local_model_url
 from docreader.errors import EnvironmentProblem, ModelUnavailable
-from docreader.guards import FORBID_MODELS_ENV, models_forbidden
+from docreader.guards import FORBID_MODELS_ENV, ModelsForbidden, models_forbidden
 
 __all__ = [
     "ModelUnavailable",
@@ -157,7 +157,7 @@ def load_reranker(
             "[reranker] base_url адрес localhost, 127.0.0.1 или ::1 (принцип I)"
         )
     if transport is None and models_forbidden():
-        raise EnvironmentProblem(f"На этой машине реранкер не запускается ({FORBID_MODELS_ENV})")
+        raise ModelsForbidden(f"На этой машине реранкер не запускается ({FORBID_MODELS_ENV})")
     _silence_loggers()
     base = settings.base_url.rstrip("/") + "/"
     client = httpx2.Client(

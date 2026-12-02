@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import time
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field
 
 import psycopg
@@ -176,7 +176,10 @@ _OLDER_PARSE = (
 
 
 def select_documents(
-    conn: psycopg.Connection, seqs: Sequence[int] | None, all_documents: bool
+    conn: psycopg.Connection,
+    seqs: Sequence[int] | None,
+    all_documents: bool,
+    only: Collection[str] | None = None,
 ) -> tuple[list[str], list[SkippedDocument]]:
     """Documents to index, in order, and the named ones that are not available (R-7).
 
@@ -226,7 +229,7 @@ def select_documents(
         )
     }
     due |= {doc_id for (doc_id,) in conn.execute(_OLDER_PARSE)}
-    return [doc_id for doc_id in ready if doc_id in due], []
+    return stages.narrow_to([doc_id for doc_id in ready if doc_id in due], only), []
 
 
 def passages_current(conn: psycopg.Connection, doc_id: str) -> bool:
@@ -409,15 +412,21 @@ def index_documents(
     seqs: Sequence[int] | None,
     all_documents: bool = False,
     label: str | None = None,
+    *,
+    only: Collection[str] | None = None,
+    on_document: Callable[[str, int, int], None] | None = None,
 ) -> IndexRun:
     """Index the chosen documents (contracts/cli.md «docreader index»); T017.
 
-    Nothing to index → `run_id` None. A stopped model server ends the run with `stopped`
+    Nothing to index → `run_id` None. `only` narrows the default selection (an explicit
+    selection with `only` is a ValueError); `on_document(id, number, total)` is called
+    before each document is indexed. A stopped model server ends the run with `stopped`
     set; the caller exits with code 2.
     """
     if seqs and all_documents:
         raise UserError("Нельзя указать --all вместе с идентификаторами")
-    chosen, skipped = select_documents(conn, seqs, all_documents)
+    stages.reject_only_with_explicit(only, seqs=seqs, all_documents=all_documents)
+    chosen, skipped = select_documents(conn, seqs, all_documents, only)
     result = IndexRun(skipped=skipped)
     if not chosen:
         return result
@@ -435,7 +444,9 @@ def index_documents(
     result.served_model = info.served_model
     result.dims = info.dims
     try:
-        for doc_id in chosen:
+        for number, doc_id in enumerate(chosen, 1):
+            if on_document is not None:
+                on_document(doc_id, number, len(chosen))
             try:
                 result.documents.append(_index_document(conn, settings, embedder, run_id, doc_id))
             except ModelUnavailable as exc:

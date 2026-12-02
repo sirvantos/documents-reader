@@ -24,6 +24,7 @@ from docreader import (
     indexing,
     parsing,
     passageview,
+    pipeline,
     questions,
     reading,
     recognition,
@@ -50,6 +51,7 @@ from docreader.render import (
     NO_SCAN_DOCUMENTS,
     NOTHING_TO_EXTRACT,
     NOTHING_TO_INDEX,
+    process_event_json,
     render_answer_json,
     render_answer_text,
     render_check_load_text,
@@ -99,6 +101,8 @@ from docreader.render import (
     render_page_text,
     render_parse_text,
     render_passage_text,
+    render_process_progress,
+    render_process_summary,
     render_read_report_csv,
     render_read_report_text,
     render_read_text,
@@ -328,6 +332,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--label", metavar="МЕТКА", help="метка замера")
     p.add_argument("--diff", action="store_true", help="напечатать список расхождений с текстом")
     p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+
+    p = sub.add_parser("process", help="принять файлы и провести документы через все этапы")
+    p.add_argument(
+        "items",
+        nargs="*",
+        metavar="ПУТЬ|ID",
+        help="файлы, папки или идентификаторы D-0001; без аргументов — все документы "
+        "с невыполненными этапами",
+    )
+    p.add_argument("--label", metavar="МЕТКА", help="метка всех запусков этапов")
+    p.add_argument("--json", action="store_true", help="ход работы и итог строками JSON")
 
     p = sub.add_parser("eval", help="эталон, сравнение с ним и таблица результатов")
     eval_sub = p.add_subparsers(dest="eval_command", parser_class=_Parser, metavar="КОМАНДА")
@@ -1232,6 +1247,29 @@ _EVAL_HANDLERS: dict[str, _Handler] = {
     "questions": _cmd_eval_questions,
 }
 
+
+def _cmd_process(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
+    paths, ids = pipeline.split_arguments(args.items, Path.exists)
+    request = pipeline.ProcessRequest(paths=paths, ids=ids, label=args.label)
+
+    def on_event(event: pipeline.ProcessEvent) -> None:
+        if args.json:
+            print(process_event_json(event), flush=True)
+            return
+        line = render_process_progress(event)
+        if line is not None:
+            print(line, file=sys.stderr, flush=True)
+
+    result = pipeline.process(conn, settings, request, on_event)
+    if args.json:
+        print(process_event_json(result), flush=True)
+    else:
+        print(render_process_summary(result))
+    if result.outcome is pipeline.Outcome.INTERRUPTED:
+        print("Прервано", file=sys.stderr)
+    return pipeline.exit_code(result)
+
+
 def _cmd_ui(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
     from docreader import screen  # lazy: Gradio is imported only by this command
 
@@ -1275,6 +1313,7 @@ _HANDLERS: dict[str, _Handler] = {
     "recognize-report": _cmd_recognize_report,
     "recognize-eval": _cmd_recognize_eval,
     "eval": _cmd_eval,
+    "process": _cmd_process,
 }
 
 

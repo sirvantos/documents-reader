@@ -12,7 +12,7 @@ from __future__ import annotations
 import platform
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -195,6 +195,7 @@ def _select(
     all_documents: bool,
     force: bool,
     pages: Sequence[int] | None,
+    only: Collection[str] | None = None,
 ) -> list[_Plan]:
     if pages is not None and (not seqs or len(set(seqs)) != 1):
         raise UserError("--pages указывается для одного документа")
@@ -218,7 +219,19 @@ def _select(
         _check_pages(conn, plans[0], pages)
     if seqs or all_documents:
         return [p for p in plans if _needs_action(conn, p)]
-    return [p for p in plans if p.state != State.DONE or p.todo or p.stale]
+    due = [p for p in plans if p.state != State.DONE or p.todo or p.stale]
+    if only is None:
+        return due
+    allowed = set(only)
+    return [p for p in due if p.id in allowed]
+
+
+def needs_engine(conn: psycopg.Connection, only: Collection[str] | None = None) -> bool:
+    """True when the default selection (narrowed to `only`) has a scan page to recognise.
+
+    `process` (feature 14, research R-4) checks the engine only then.
+    """
+    return any(plan.todo for plan in _select(conn, None, False, False, None, only))
 
 
 def _needs_action(conn: psycopg.Connection, plan: _Plan) -> bool:
@@ -548,6 +561,8 @@ def recognize_documents(
     label: str | None = None,
     engine_factory: EngineFactory | None = None,
     progress: Progress | None = None,
+    only: Collection[str] | None = None,
+    on_document: Callable[[str, int, int], None] | None = None,
 ) -> RecognizeResult:
     """Recognise the chosen documents (contracts/cli.md, `recognize`).
 
@@ -555,8 +570,15 @@ def recognize_documents(
     documents whose stage is not `done` or that have a scan page without a successful
     result. Pages: without a successful result; all scan pages with `force`; exactly
     `pages` (one document only). Nothing to do → a result without a run.
+
+    `only` narrows the default selection to those ids (never adds one); with any explicit
+    selection it is a ValueError. `on_document(id, number, total)` is called before each
+    document is recognised.
     """
-    plans = _select(conn, seqs, all_documents, force, pages)
+    stages.reject_only_with_explicit(
+        only, seqs=seqs, all_documents=all_documents, force=force, pages=pages is not None
+    )
+    plans = _select(conn, seqs, all_documents, force, pages, only)
     result = RecognizeResult()
     if not plans:
         return result
@@ -564,7 +586,9 @@ def recognize_documents(
     run = _Run(conn, settings, factory, label)
     result.run_id = run.run_id
     try:
-        for plan in plans:
+        for number, plan in enumerate(plans, 1):
+            if on_document is not None:
+                on_document(plan.id, number, len(plans))
             try:
                 entry = _recognize_document(run, plan, progress)
             except (KeyboardInterrupt, EnvironmentProblem):

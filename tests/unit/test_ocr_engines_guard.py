@@ -123,3 +123,25 @@ def test_factory_hint_is_passed_through(tmp_path: Path, monkeypatch: pytest.Monk
     with pytest.raises(EnvironmentProblem) as err:
         ocr_engines.load_engine(_settings("spy"), tmp_path)
     assert err.value is hint
+
+
+# --- ModelsForbidden (feature 14, research R-4) --------------------------------------------
+
+
+def test_forbidden_is_models_forbidden(tmp_path: Path, spy: _Spy) -> None:
+    from docreader.guards import ModelsForbidden
+
+    with pytest.raises(ModelsForbidden) as err:
+        ocr_engines.load_engine(_settings("spy"), tmp_path)
+    assert isinstance(err.value, EnvironmentProblem)
+    assert err.value.exit_code == 2
+    assert spy.calls == 0
+
+
+@pytest.mark.parametrize("name", ["", "bogus"])
+def test_choice_errors_are_not_models_forbidden(name: str, tmp_path: Path, spy: _Spy) -> None:
+    from docreader.guards import ModelsForbidden
+
+    with pytest.raises(EnvironmentProblem) as err:
+        ocr_engines.load_engine(_settings(name), tmp_path)
+    assert not isinstance(err.value, ModelsForbidden)

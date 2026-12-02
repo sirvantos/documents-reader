@@ -298,3 +298,25 @@ def test_request_sha256_ignores_other_keys_and_folds_extra_body() -> None:
     assert request_sha256(body) == request_sha256(folded)
     assert request_sha256({**body, "seed": 1}) != request_sha256(body)
     assert re.fullmatch(r"[0-9a-f]{64}", request_sha256(body))
+
+
+# --- ModelsForbidden (feature 14, research R-4) --------------------------------------------
+
+
+def test_forbidden_is_models_forbidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docreader.guards import ModelsForbidden
+
+    monkeypatch.setattr(llm.openai, "OpenAI", _no_client)
+    with pytest.raises(ModelsForbidden) as exc:
+        llm.load_client(settings())
+    assert isinstance(exc.value, EnvironmentProblem)
+    assert exc.value.exit_code == 2
+
+
+def test_non_local_url_is_not_models_forbidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docreader.guards import ModelsForbidden
+
+    monkeypatch.setattr(llm.openai, "OpenAI", _no_client)
+    with pytest.raises(EnvironmentProblem) as exc:
+        llm.load_client(settings(base_url="http://10.0.0.5:8080/v1"))
+    assert not isinstance(exc.value, ModelsForbidden)
