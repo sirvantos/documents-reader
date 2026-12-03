@@ -125,7 +125,7 @@ MVP — US1 + US2 + US3 (минимальная версия исходного 
 
 - [X] T016 [P] [sonnet] Docs: `README.md` — `docreader process` (arguments, order, resume, service check, exit codes, one run at a time); `CLAUDE.md` «Commands» — a `process` paragraph: what it runs, that it needs the model servers for extraction and indexing and the engine for scans (Mac), stops with exit 2 here at the first model stage with work, and that its whole output (text and `--json`: ids, stages, states, reasons, counts, time, the intake report path) may be sent to the agent, the intake report file never; `docs/tech-context.md` «Договорённости между этапами» — the line of research R-14, «Карта фич» row 14 — done
 - [X] T017 [opus] Run quickstart А1–А4 on this server (throwaway data dir, `docreader_demo`, `DOCREADER_FORBID_MODELS=1`), fix what fails test-first; record the results in `specs/017-process-command/quickstart.md` «Итоги А»; `scripts/check.sh` and `docker compose run --rm tests` pass
-- [ ] T018 [analyst] Quickstart Б1–Б4 on the Mac (commands with the env inline, not `drb`, for Б1–Б3); the agent records the answers in `quickstart.md` «Итоги Б» and SC-004 in `docs/tech-context.md`
+- [X] T018 [analyst] Quickstart Б1–Б4 on the Mac (commands with the env inline, not `drb`, for Б1–Б3); the agent records the answers in `quickstart.md` «Итоги Б» and SC-004 in `docs/tech-context.md`
 
 ---
 

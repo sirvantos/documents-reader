@@ -135,8 +135,9 @@ class _Tesseract:
             path, languages = tesserocr.get_languages()
         if "rus" not in languages:
             raise EnvironmentProblem(
-                f"Движок tesseract: нет языковых данных rus в {path} — на ноутбуке: "
-                "brew install tesseract-lang (или укажите [recognition] model_dir)"
+                f"Движок tesseract: нет языковых данных rus в {path} — укажите в settings.toml "
+                "папки данных [recognition] model_dir = папка с rus.traineddata (на ноутбуке "
+                "обычно /opt/homebrew/share/tessdata); нет файла — brew install tesseract-lang"
             )
         data = Path(path) / "rus.traineddata"
         digest = hashlib.sha256(data.read_bytes()).hexdigest()[:12] if data.is_file() else "?"
