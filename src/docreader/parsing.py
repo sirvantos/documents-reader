@@ -6,7 +6,7 @@ Reads the saved reading result of each document, runs the pure rule of
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field
 
 import psycopg
@@ -77,7 +77,10 @@ _AVAILABLE = (
 
 
 def _select(
-    conn: psycopg.Connection, seqs: Sequence[int] | None, all_documents: bool
+    conn: psycopg.Connection,
+    seqs: Sequence[int] | None,
+    all_documents: bool,
+    only: Collection[str] | None = None,
 ) -> tuple[list[str], list[SkippedDocument]]:
     """Documents to parse, in order, and the named ones that are not available (R-9)."""
     params = {
@@ -119,7 +122,8 @@ def _select(
         _AVAILABLE + " AND EXISTS (SELECT 1 FROM stage_status s WHERE s.document_id = d.id"
         " AND s.stage = %(structure)s AND s.state = ANY(%(parse_states)s)) ORDER BY d.seq"
     )
-    return [doc_id for doc_id, _ in conn.execute(query, params)], []
+    due = [doc_id for doc_id, _ in conn.execute(query, params)]
+    return stages.narrow_to(due, only), []
 
 
 @dataclass(frozen=True)
@@ -241,16 +245,21 @@ def parse_documents(
     *,
     all_documents: bool = False,
     label: str | None = None,
+    only: Collection[str] | None = None,
+    on_document: Callable[[str, int, int], None] | None = None,
 ) -> ParseRun:
     """Parse the chosen documents (contracts/cli.md «docreader parse»).
 
     `seqs` → those documents if available after reading (others are skipped with a
     reason); `all_documents` → every available document; neither → available documents
-    whose `structure` stage is `pending` or `failed`. Nothing to parse → `run_id` None.
+    whose `structure` stage is `pending` or `failed`, limited to `only` when given (an explicit
+    selection with `only` is a ValueError). Nothing to parse → `run_id` None.
+    `on_document(id, number, total)` is called before each document is parsed.
     """
     if seqs and all_documents:
         raise UserError("Нельзя указать --all вместе с идентификаторами")
-    chosen, skipped = _select(conn, seqs, all_documents)
+    stages.reject_only_with_explicit(only, seqs=seqs, all_documents=all_documents)
+    chosen, skipped = _select(conn, seqs, all_documents, only)
     result = ParseRun(skipped=skipped)
     if not chosen:
         return result
@@ -258,7 +267,9 @@ def parse_documents(
     run_id = runs.start_run(conn, RunStage.STRUCTURE, run_settings, label)
     result.run_id = run_id
     try:
-        for doc_id in chosen:
+        for number, doc_id in enumerate(chosen, 1):
+            if on_document is not None:
+                on_document(doc_id, number, len(chosen))
             result.documents.append(_parse_document(conn, settings, run_id, doc_id))
     except KeyboardInterrupt:
         # the current document is not written: its transaction() block rolled back

@@ -306,6 +306,23 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   (counts, ids, field, rule and status names, reasons) may be sent to the agent; the queue
   page, `cards.json`, the answers file and the report review CSV hold contract values and are
   never sent. Settings in `[checks]`: `vat_rate`, `end_date_min`, `end_date_max`.
+- `uv run docreader process [ПУТЬ|ID…] [--label МЕТКА] [--json]` — one command for the whole
+  chain (feature 14, `pipeline.py`): intake (the function of `add`) for the paths, then the
+  functions of recognize, read, parse, extract, check and index, stage after stage (not
+  document after document), each skipping done stages (a stage that failed is retried); no
+  arguments means every document with unfinished stages. Only one processing command runs at a
+  time («Обработка уже идёт…», exit 1). Before any stage it checks the services of the stages
+  that have work: the language model and the search model servers and the recognition engine
+  (Mac only); on this server it stops with exit 2 (`DOCREADER_FORBID_MODELS`) at the first model
+  stage with work — recognition when a scan page waits, else extraction after intake, reading
+  and parsing (the services line then says the models do not run here). Exit codes: 0 done
+  (also with needs-review documents or failed single documents, or nothing to do), 1 path not
+  found / unknown ID / already running, 2 service unavailable or models forbidden, 130 Ctrl+C. Its whole output (text
+  and `--json`: ids, stages, states, reasons, counts, time, run numbers, the intake report path)
+  may be sent to the agent; the intake report file itself lists file names and is never sent.
+  Reasons of failed reading and recognition are replaced in the output by a fixed text pointing
+  to `docreader show` (a stored reason may hold an exception message), and `show` output is never
+  sent. The SC-004 measurement is quickstart Б of feature 14, run by the analyst on the Mac.
 - `uv run docreader ui [--port N] [--open]` — the local web screen (feature 12a) on Gradio 6.32.0,
   only on 127.0.0.1 (no address setting), port from `[screen] port` in `settings.toml` (default
   8090) or `--port`. It writes nothing to the database. On this server it may run only with a

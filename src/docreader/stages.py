@@ -7,7 +7,7 @@ the latest migration that sets them (tests/unit/test_stages.py checks it). Every
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from enum import StrEnum
 
 import psycopg
@@ -125,3 +125,24 @@ def reset_all(conn: psycopg.Connection, doc_ids: Sequence[str]) -> None:
         " WHERE document_id = ANY(%s)",
         (State.PENDING, list(doc_ids)),
     )
+
+
+def reject_only_with_explicit(only: object | None, **explicit: object) -> None:
+    """`only` narrows a stage's default selection; with an explicit selection it is a bug.
+
+    `explicit` maps the name of each other selecting argument to its value; any truthy
+    one (or `pages`, passed as a bool) makes the call a programming error (feature 14, R-2).
+    """
+    if only is None:
+        return
+    given = [name for name, value in explicit.items() if value]
+    if given:
+        raise ValueError(f"only cannot be combined with {', '.join(given)}")
+
+
+def narrow_to(doc_ids: Sequence[str], only: Collection[str] | None) -> list[str]:
+    """`doc_ids` (a stage's own default selection) kept in order, limited to `only`."""
+    if only is None:
+        return list(doc_ids)
+    allowed = set(only)
+    return [doc_id for doc_id in doc_ids if doc_id in allowed]

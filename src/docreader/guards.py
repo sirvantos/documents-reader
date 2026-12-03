@@ -10,7 +10,17 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
+from docreader.errors import EnvironmentProblem
+
 FORBID_MODELS_ENV = "DOCREADER_FORBID_MODELS"
+
+
+class ModelsForbidden(EnvironmentProblem):
+    """A model loader refused because models are forbidden on this machine (exit code 2).
+
+    Its own class so that `process` (feature 14, research R-4) can tell it from a model
+    that is not running: the service check skips it and the stage stops at it instead.
+    """
 
 
 def models_forbidden(env: Mapping[str, str] = os.environ) -> bool:

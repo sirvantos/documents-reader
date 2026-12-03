@@ -177,3 +177,25 @@ def test_model_unavailable_is_shared_with_the_language_model() -> None:
 
 def test_fake_id_default() -> None:
     assert embedder(HashEmbedder()).check().served_model == FAKE_EMBEDDER_ID
+
+
+# --- ModelsForbidden (feature 14, research R-4) --------------------------------------------
+
+
+def test_forbidden_is_models_forbidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docreader.guards import ModelsForbidden
+
+    monkeypatch.setattr(embedding.openai, "OpenAI", _no_client)
+    with pytest.raises(ModelsForbidden) as exc:
+        embedding.load_embedder(settings())
+    assert isinstance(exc.value, EnvironmentProblem)
+    assert exc.value.exit_code == 2
+
+
+def test_non_local_address_is_not_models_forbidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docreader.guards import ModelsForbidden
+
+    monkeypatch.setattr(embedding.openai, "OpenAI", _no_client)
+    with pytest.raises(EnvironmentProblem) as exc:
+        embedding.load_embedder(settings(base_url="http://10.0.0.5:8081/v1"))
+    assert not isinstance(exc.value, ModelsForbidden)

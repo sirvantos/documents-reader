@@ -28,6 +28,7 @@ from docreader.routing import RouteDecision
 from docreader.stages import STAGES, Stage, State
 
 if TYPE_CHECKING:
+    from docreader import pipeline
     from docreader.answer import Answer
     from docreader.answer_check import CheckedClaim, ShownPassage
     from docreader.blind import BlindReport
@@ -2454,3 +2455,213 @@ def render_routed_json(decision: RouteDecision, notes: list[str], answer: dict) 
     """Text of `docreader ask --auto --json`: the route, the notes and the route's own JSON."""
     return json.dumps({"route": decision.to_json(), "notes": notes, "answer": answer},
                       ensure_ascii=False, indent=2)
+
+
+# --- `docreader process` (feature 14) -----------------------------------------------------
+# Ids, stages, states, reasons, counts and time only; never file names (research R-11).
+
+_PROCESS_CELL_WORDS = {
+    State.DONE: "готово",
+    State.NEEDS_REVIEW: "просм.",
+    State.FAILED: "ошибка",
+}
+_PROCESS_TABLE_HEADER = ["ID", *_LIST_HEADER[6:]]
+
+
+def render_process_progress(event: pipeline.ProcessEvent) -> str | None:
+    """One progress line of a `process` event; `None` when the event prints nothing."""
+    from docreader import pipeline  # lazy: pipeline imports stage modules that import render
+    if isinstance(event, pipeline.IntakeDone):
+        return (
+            f"Приём: добавлено {event.added}, уже было {event.existing}, "
+            f"отклонено {sum(event.rejected.values())}"
+        )
+    if isinstance(event, pipeline.ServicesChecked):
+        if event.problems:
+            return None
+        if not event.needed:
+            return "Службы: не нужны"
+        checked = [name for name in event.needed if name not in event.forbidden]
+        parts = []
+        if checked:
+            parts.append(f"{', '.join(checked)} — доступны")
+        if event.forbidden:
+            parts.append(
+                f"{', '.join(event.forbidden)} — не запускаются на этой машине "
+                "(DOCREADER_FORBID_MODELS)"
+            )
+        return f"Службы: {'; '.join(parts)}"
+    if isinstance(event, pipeline.StageStarted):
+        count = _plural(event.documents, "документ", "документа", "документов")
+        return f"[{event.number}/{event.total}] {_STAGE_NAMES[event.stage]}: {count}"
+    if isinstance(event, pipeline.DocumentStarted):
+        number = STAGES.index(event.stage) + 1
+        return (
+            f"[{number}/{len(STAGES)}] {_STAGE_NAMES[event.stage]}: "
+            f"{event.document_id} ({event.number} из {event.total})"
+        )
+    return None  # StageFinished
+
+
+def _process_cell_word(cell: pipeline.StageCell) -> str:
+    word = _PROCESS_CELL_WORDS.get(cell.state)
+    if word is not None:
+        return word
+    return "—" if cell.blocked_by is not None else "ожидает"
+
+
+def _process_header(result: pipeline.ProcessResult) -> str:
+    parts: list[str] = []
+    if result.stage_runs:
+        first, last = min(result.stage_runs.values()), max(result.stage_runs.values())
+        parts.append(f"запуск {first}" if first == last else f"запуски {first}–{last}")
+    parts.append(_plural(len(result.documents), "документ", "документа", "документов"))
+    total = round(result.seconds)
+    parts.append(f"{total // 3600}:{total % 3600 // 60:02d}:{total % 60:02d}")
+    return "Обработка: " + ", ".join(parts)
+
+
+def _process_table(documents: tuple[pipeline.DocumentSummary, ...]) -> list[str]:
+    rows = [_PROCESS_TABLE_HEADER]
+    for doc in documents:
+        rows.append([doc.document_id] + [
+            _process_cell_word(doc.stages[stage]) if stage in doc.stages else "—"
+            for stage in STAGES
+        ])
+    widths = [max(len(row[col]) for row in rows) for col in range(len(rows[0]))]
+    return [
+        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        for row in rows
+    ]
+
+
+def _process_reasons(documents: tuple[pipeline.DocumentSummary, ...]) -> list[str]:
+    lines: list[str] = []
+    for doc in documents:
+        blocked: dict[Stage, list[Stage]] = {}
+        for stage in STAGES:
+            cell = doc.stages.get(stage)
+            if cell is None:
+                continue
+            if cell.blocked_by is not None:
+                blocked.setdefault(cell.blocked_by, []).append(stage)
+            elif cell.reason:
+                lines.append(f"  {doc.document_id} {_STAGE_NAMES[stage]}: {cell.reason}")
+        for cause, stages in blocked.items():
+            names = ", ".join(_STAGE_NAMES[stage] for stage in stages)
+            lines.append(
+                f"  {doc.document_id} {names}: не выполнен этап «{_STAGE_NAMES[cause]}»"
+            )
+    return lines
+
+
+def _process_tail(result: pipeline.ProcessResult) -> list[str]:
+    lines = [
+        f"{doc_id}: не найден — список документов: docreader list"
+        for doc_id in result.unknown_ids
+    ]
+    intake = result.intake
+    if intake is not None and intake.rejected:
+        reasons = ", ".join(f"{reason} — {n}" for reason, n in intake.rejected.items())
+        lines.append(f"Отклонено при приёме: {reasons} (отчёт: {intake.report_path})")
+    return lines
+
+
+def render_process_summary(result: pipeline.ProcessResult) -> str:
+    """The summary `process` prints to stdout."""
+    from docreader import pipeline  # lazy: pipeline imports stage modules that import render
+    lines: list[str] = []
+    if result.outcome is pipeline.Outcome.SERVICES_UNAVAILABLE:
+        lines.append("Нельзя начать: недоступны службы")
+        lines += [f"  {p.service}: {p.message}" for p in result.services.problems]
+    elif result.outcome is pipeline.Outcome.NOTHING_TO_DO:
+        lines.append("Делать нечего: все этапы выбранных документов выполнены")
+        if not result.documents and not result.unknown_ids:
+            lines.append("Добавить документы и обработать их: docreader process ПАПКА")
+    else:
+        lines.append(_process_header(result))
+        lines += _process_table(result.documents)
+        reasons = _process_reasons(result.documents)
+        if reasons:
+            lines.append("Причины:")
+            lines += reasons
+        stop = result.stop
+        if stop is not None:
+            where = f", {stop.document_id}" if stop.document_id else ""
+            lines.append(f"Остановлено на этапе «{_STAGE_NAMES[stop.stage]}»{where}: {stop.reason}")
+    lines += _process_tail(result)
+    return "\n".join(lines)
+
+
+def _stage_cell_json(cell: pipeline.StageCell) -> dict:
+    return {
+        "state": cell.state.value,
+        "reason": cell.reason,
+        "ran": cell.ran,
+        "blocked_by": cell.blocked_by.value if cell.blocked_by is not None else None,
+    }
+
+
+def _intake_json(event: pipeline.IntakeDone) -> dict:
+    return {
+        "run_id": event.run_id,
+        "added": event.added,
+        "existing": event.existing,
+        "rejected": dict(event.rejected),
+        "report_path": event.report_path,
+        "interrupted": event.interrupted,
+    }
+
+
+def _services_json(event: pipeline.ServicesChecked) -> dict:
+    return {
+        "needed": list(event.needed),
+        "forbidden": list(event.forbidden),
+        "problems": [
+            {"stage": p.stage.value, "service": p.service, "message": p.message}
+            for p in event.problems
+        ],
+    }
+
+
+def process_event_json(event: pipeline.ProcessEvent | pipeline.ProcessResult) -> str:
+    """One JSON object on one line: a progress event or, last, the `summary`."""
+    from docreader import pipeline  # lazy: pipeline imports stage modules that import render
+    body: dict
+    if isinstance(event, pipeline.IntakeDone):
+        body = {"event": "intake_done", **_intake_json(event)}
+    elif isinstance(event, pipeline.ServicesChecked):
+        body = {"event": "services_checked", **_services_json(event)}
+    elif isinstance(event, pipeline.StageStarted):
+        body = {"event": "stage_started", "stage": event.stage.value, "number": event.number,
+                "total": event.total, "documents": event.documents}
+    elif isinstance(event, pipeline.DocumentStarted):
+        body = {"event": "document_started", "stage": event.stage.value,
+                "document_id": event.document_id, "number": event.number, "total": event.total}
+    elif isinstance(event, pipeline.StageFinished):
+        body = {"event": "stage_finished", "stage": event.stage.value, "run_id": event.run_id,
+                "counts": dict(event.counts), "stopped": event.stopped,
+                "interrupted": event.interrupted}
+    else:
+        stop = event.stop
+        body = {
+            "event": "summary",
+            "outcome": event.outcome.value,
+            "intake": _intake_json(event.intake) if event.intake is not None else None,
+            "unknown_ids": list(event.unknown_ids),
+            "services": _services_json(event.services),
+            "stage_runs": {stage.value: run for stage, run in event.stage_runs.items()},
+            "documents": [
+                {
+                    "document_id": doc.document_id,
+                    "stages": {s.value: _stage_cell_json(c) for s, c in doc.stages.items()},
+                }
+                for doc in event.documents
+            ],
+            "stop": None if stop is None else {
+                "stage": stop.stage.value, "document_id": stop.document_id,
+                "reason": stop.reason,
+            },
+            "seconds": event.seconds,
+        }
+    return json.dumps(body, ensure_ascii=False)

@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
 from datetime import date
@@ -491,6 +491,7 @@ def _candidates(
     *,
     all_: bool,
     again: bool,
+    only: Collection[str] | None = None,
 ) -> tuple[list[str], list[SkippedCheck]]:
     """Documents to check, in order, and the named ones that have no extraction."""
     with_values = {
@@ -513,15 +514,16 @@ def _candidates(
     ordered = sorted(with_values, key=parse_document_id)
     if all_ or again:
         return ordered, []
-    return [
+    due = [
         doc_id
-        for doc_id in ordered
+        for doc_id in stages.narrow_to(ordered, only)
         if is_stale(
             stored_status(conn, doc_id),
             extraction_run_id=with_values[doc_id],
             settings=settings.checks,
         )
-    ], []
+    ]
+    return due, []
 
 
 def _store(
@@ -580,19 +582,29 @@ def run_checks(
     *,
     all_: bool,
     again: bool,
+    label: str | None = None,
+    only: Collection[str] | None = None,
+    on_document: Callable[[str, int, int], None] | None = None,
 ) -> CheckReport:
-    """Check the chosen documents (contracts/cli.md «docreader check»)."""
+    """Check the chosen documents (contracts/cli.md «docreader check»).
+
+    `only` narrows the default selection (not `ids`, `all_`, `again`: a ValueError).
+    `on_document(id, number, total)` is called before each document is checked.
+    """
+    stages.reject_only_with_explicit(only, ids=ids, all_=all_, again=again)
     if all_ and ids:
         raise UserError("Нельзя указать --all вместе с идентификаторами")
-    chosen, skipped = _candidates(conn, settings, ids, all_=all_, again=again)
+    chosen, skipped = _candidates(conn, settings, ids, all_=all_, again=again, only=only)
     report = CheckReport(skipped=skipped)
     if not chosen:
         return report
     run_settings = {"checks": asdict(settings.checks), "checks_version": CHECKS_VERSION}
-    run_id = runs.start_run(conn, RunStage.CHECKS, run_settings, None)
+    run_id = runs.start_run(conn, RunStage.CHECKS, run_settings, label)
     report.run_id = run_id
     try:
-        for doc_id in chosen:
+        for number, doc_id in enumerate(chosen, 1):
+            if on_document is not None:
+                on_document(doc_id, number, len(chosen))
             loaded = load_document(conn, doc_id)
             if loaded is None:  # the extraction vanished since the selection
                 report.skipped.append(SkippedCheck(doc_id, SKIP_NO_EXTRACTION))
