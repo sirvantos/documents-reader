@@ -16,7 +16,7 @@ from typing import Any
 
 import psycopg
 
-from docreader import catalog, values
+from docreader import catalog
 from docreader.checks import (
     CHECKS_VERSION,
     FIELDS,
@@ -28,6 +28,13 @@ from docreader.checks import (
     split_fresh,
 )
 from docreader.config import Settings
+from docreader.decisions import (
+    Decision,
+    DecisionRejected,
+    check_clause,
+    normalize_correction,
+    store_decision,
+)
 from docreader.errors import UserError
 from docreader.ids import format_document_id, parse_document_id
 from docreader.review import PageImages, Shown, new_build
@@ -52,14 +59,6 @@ def sort_cards(cards: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         )
 
     return sorted(cards, key=key)
-
-
-@dataclass(frozen=True)
-class Decision:
-    kind: DecisionKind
-    value_text: str | None
-    value_normalized: str | None
-    clause_key: str | None
 
 
 @dataclass(frozen=True)
@@ -103,17 +102,14 @@ def parse_answers(data: bytes, cards: Sequence[dict[str, Any]]) -> ParsedAnswers
                 errors.append((key, "agree_without_value"))
         elif answer == "typed":
             text = item.get("value")
-            text = text.strip() if isinstance(text, str) else ""
-            try:
-                if not text:
-                    raise ValueError("empty value")
-                normalized = values.normalize_field(catalog.field(card["field"]), text)
-            except ValueError:
-                errors.append((key, "kind_invalid"))
-                continue
             clause = item.get("clause")
-            clause_key = clause.split("/", 1)[-1] if isinstance(clause, str) and clause else None
-            decisions[pair] = Decision(DecisionKind.CORRECT, text, normalized, clause_key)
+            try:
+                decisions[pair] = normalize_correction(
+                    card["field"], text if isinstance(text, str) else "",
+                    clause if isinstance(clause, str) else None,
+                )
+            except DecisionRejected:  # empty or not of the field's kind (feature 06 code)
+                errors.append((key, "kind_invalid"))
         else:
             errors.append((key, "unknown_answer"))
     return ParsedAnswers(decisions, errors, skipped)
@@ -150,78 +146,103 @@ def _documents(conn: psycopg.Connection, ids: Sequence[str] | None) -> list[str]
     return wanted
 
 
-def _system(row: tuple, images: PageImages | None, doc: str) -> tuple[dict[str, Any], dict | None]:
-    """The `system` part of a card and the source block for the page (None without a value)."""
-    (result, value, normalized, quote, q_start, q_end, clause, pages,
-     p_value, p_quote, p_clause) = row
+_SCREEN_KEYS = ("quote_start", "quote_end", "text_sha256")
+
+
+def _system(row: tuple) -> dict[str, Any]:
+    """The `system` part of a card; `image` stays None (the page build adds it)."""
+    result, value, normalized, quote, clause, pages, p_value, p_quote, p_clause = row
     system: dict[str, Any] = {
         "result": result, "value": value, "normalized": normalized, "quote": quote,
         "clause": clause, "pages": list(pages or ()), "image": None,
     }
-    shown_images: list[str] = []
-    if result == "found":
-        assert images is not None
-        shown = Shown(value, normalized, clause, quote, q_start, q_end, tuple(pages or ()))
-        shown_images = [f"img/{n}" for n in images.of_quote(shown)]
-        system["image"] = shown_images[0]
-    elif result == "rejected":
+    if result == "rejected":
         # the model's proposal, not accepted: its quote was not confirmed (analyze U1)
         system.update(value=p_value, quote=p_quote, clause=p_clause, unconfirmed=True)
-    if system["value"] is None:
-        return system, None
-    return system, {**system, "images": shown_images}
+    return system
+
+
+def _cards(
+    conn: psycopg.Connection, settings: Settings, ids: Sequence[str] | None
+) -> tuple[list[dict[str, Any]], int]:
+    """The sorted cards of fresh documents (with the screen keys) and the count of stale ones."""
+    docs = _documents(conn, ids)
+    fresh, stale = split_fresh(conn, settings, docs)
+    rows = conn.execute(
+        "SELECT s.document_id, s.field, s.status, s.reasons, s.flags, v.result, v.value_text,"
+        " v.value_normalized, v.quote, v.clause_key, v.pages,"
+        " v.proposed_value, v.proposed_quote, v.proposed_clause,"
+        " v.quote_start, v.quote_end, t.text_sha256, d.kind, d.value_text, d.system_normalized"
+        " FROM field_status s JOIN field_value v USING (document_id, field)"
+        " LEFT JOIN document_text t USING (document_id)"
+        " LEFT JOIN field_decision d USING (document_id, field)"
+        " WHERE s.document_id = ANY(%s) AND s.status = ANY(%s)",
+        (fresh, [FieldStatus.NEEDS_REVIEW.value, FieldStatus.REJECTED.value]),
+    ).fetchall()
+    cards: list[dict[str, Any]] = []
+    for row in rows:
+        doc, field, status, reasons, flags = row[:5]
+        found = row[5] == "found"
+        d_kind, d_value, d_normalized = row[17:20]
+        cards.append({
+            "key": f"{doc}/{field}", "document_id": doc, "field": field,
+            "status": status, "reasons": list(reasons), "flags": list(flags),
+            "system": _system(row[5:14]),
+            "decision": None if d_kind is None else {
+                "kind": d_kind, "value": d_value, "system_normalized": d_normalized,
+            },
+            "quote_start": row[14] if found else None,
+            "quote_end": row[15] if found else None,
+            "text_sha256": row[16],
+        })
+    return sort_cards(cards), len(stale)
+
+
+def queue_cards(
+    conn: psycopg.Connection, settings: Settings, ids: Sequence[str] | None = None
+) -> list[dict[str, Any]]:
+    """The cards of the queue without files or images, for the screen (feature 12e, R-8).
+
+    Each card is the one of `cards.json` plus `quote_start`, `quote_end` (found values only)
+    and `text_sha256` of the document text."""
+    return _cards(conn, settings, ids)[0]
 
 
 def build_queue(
     conn: psycopg.Connection, settings: Settings, ids: Sequence[str] | None, out: Path | None
 ) -> QueueBuilt:
     """Write `checks/queue-<build>/` (cards.json, index.html, img/) and count the cards."""
-    docs = _documents(conn, ids)
-    fresh, stale = split_fresh(conn, settings, docs)
+    cards, stale = _cards(conn, settings, ids)
     build, folder = new_build(settings, out, parent="checks", prefix="queue")
-    earlier = {
-        (d, f): {"kind": k, "value": v, "system_normalized": n}
-        for d, f, k, v, n in conn.execute(
-            "SELECT document_id, field, kind, value_text, system_normalized FROM field_decision"
-            " WHERE document_id = ANY(%s)",
-            (fresh,),
-        ).fetchall()
-    }
-    rows = conn.execute(
-        "SELECT s.document_id, s.field, s.status, s.reasons, s.flags, v.result, v.value_text,"
-        " v.value_normalized, v.quote, v.quote_start, v.quote_end, v.clause_key, v.pages,"
-        " v.proposed_value, v.proposed_quote, v.proposed_clause"
-        " FROM field_status s JOIN field_value v USING (document_id, field)"
-        " WHERE s.document_id = ANY(%s) AND s.status = ANY(%s)",
-        (fresh, [FieldStatus.NEEDS_REVIEW.value, FieldStatus.REJECTED.value]),
-    ).fetchall()
     folder.mkdir(parents=True)
     (folder / "img").mkdir()
     images = PageImages(conn, settings, folder / "img")
-    cards: list[dict[str, Any]] = []
     page_cards: list[dict[str, Any]] = []
     try:
-        for doc in sorted({r[0] for r in rows}):
+        for doc in sorted({c["document_id"] for c in cards}):
             images.open(doc)
-            for row in (r for r in rows if r[0] == doc):
-                _, field, status, reasons, flags = row[:5]
-                system, source = _system(row[5:], images, doc)
-                card = {
-                    "key": f"{doc}/{field}", "document_id": doc, "field": field,
-                    "status": status, "reasons": list(reasons), "flags": list(flags),
-                    "system": system, "decision": earlier.get((doc, field)),
-                }
-                cards.append(card)
-                spec = catalog.field(field)
+            for card in (c for c in cards if c["document_id"] == doc):
+                system = card["system"]
+                shown_images: list[str] = []
+                if system["result"] == "found":
+                    shown = Shown(
+                        system["value"], system["normalized"], system["clause"], system["quote"],
+                        card["quote_start"], card["quote_end"], tuple(system["pages"]),
+                    )
+                    shown_images = [f"img/{n}" for n in images.of_quote(shown)]
+                    system["image"] = shown_images[0]
+                source = None if system["value"] is None else {**system, "images": shown_images}
+                spec = catalog.field(card["field"])
                 page_cards.append({
-                    **card, "label": spec.label, "kind": spec.kind.value, "mark": status,
+                    **{k: v for k, v in card.items() if k not in _SCREEN_KEYS},
+                    "label": spec.label, "kind": spec.kind.value, "mark": card["status"],
                     "model": source, "rules": [], "places": [],
                 })
     finally:
         images.close()
-    order = {c["key"]: i for i, c in enumerate(sort_cards(cards))}
-    cards.sort(key=lambda c: order[c["key"]])
+    order = {c["key"]: i for i, c in enumerate(cards)}
     page_cards.sort(key=lambda c: order[c["key"]])
+    cards = [{k: v for k, v in c.items() if k not in _SCREEN_KEYS} for c in cards]
     document = {
         "format": CARDS_FORMAT, "build": build, "checks_version": CHECKS_VERSION, "cards": cards,
     }
@@ -242,7 +263,7 @@ def build_queue(
         by_status={s.value: statuses.get(s.value, 0) for s in FieldStatus},
         by_field=by_field,
         system_changed=sum(SYSTEM_CHANGED in c["flags"] for c in cards),
-        stale=len(stale),
+        stale=stale,
     )
 
 
@@ -301,6 +322,7 @@ def load_answers(conn: psycopg.Connection, settings: Settings, path: Path) -> Ch
     accepted = {k.value: 0 for k in DecisionKind}
     not_applied = 0
     touched: set[str] = set()
+    refused: list[tuple[str, str]] = []
     with conn.transaction():
         for (doc, field), decision in parsed.decisions.items():
             exists = conn.execute(
@@ -309,24 +331,20 @@ def load_answers(conn: psycopg.Connection, settings: Settings, path: Path) -> Ch
             if exists is None:
                 not_applied += 1
                 continue
+            try:
+                check_clause(conn, doc, decision.clause_key)
+            except DecisionRejected as exc:
+                refused.append((f"{doc}/{field}", exc.code))
+                continue
             system = by_key[f"{doc}/{field}"]["system"]
-            conn.execute(
-                "INSERT INTO field_decision (document_id, field, kind, value_text,"
-                " value_normalized, clause_key, system_result, system_normalized,"
-                " answers_sha256) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
-                " ON CONFLICT (document_id, field) DO UPDATE SET kind = EXCLUDED.kind,"
-                " value_text = EXCLUDED.value_text, value_normalized = EXCLUDED.value_normalized,"
-                " clause_key = EXCLUDED.clause_key, system_result = EXCLUDED.system_result,"
-                " system_normalized = EXCLUDED.system_normalized,"
-                " answers_sha256 = EXCLUDED.answers_sha256, decided_at = now()",
-                (doc, field, decision.kind, decision.value_text, decision.value_normalized,
-                 decision.clause_key, system["result"], system["normalized"], sha),
+            store_decision(
+                conn, doc, field, decision, system["result"], system["normalized"], sha
             )
             accepted[decision.kind.value] += 1
             touched.add(doc)
     recomputed = recheck(conn, settings, sorted(touched))
     return CheckLoadReport(
         cards=len(parsed.decisions) + parsed.skipped + len(parsed.errors),
-        accepted=accepted, skipped=parsed.skipped, errors=parsed.errors,
+        accepted=accepted, skipped=parsed.skipped, errors=[*parsed.errors, *refused],
         not_applied=not_applied, recomputed=recomputed,
     )

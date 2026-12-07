@@ -172,3 +172,25 @@ def test_load_output_is_clean(cli, db, data_dir, docs) -> None:  # type: ignore[
     assert result.exit_code == 0, result.stderr
     assert "Решения: ответы страницы очереди" in result.stdout
     assert_check_output_clean(db, result.stdout + result.stderr, extra=["1 200 000,00"])
+
+
+def test_typed_with_a_clause_not_in_the_document(cli, db, data_dir, docs) -> None:  # type: ignore[no-untyped-def]
+    # feature 12e, T003: one write, one set of rules — the clause is checked by the parse
+    build, _ = _queue(cli, data_dir)
+    path = _answers(
+        data_dir / f"check-review-{build}.json", build,
+        {"key": f"{docs['check-vat']}/amount_with_vat", "answer": "typed",
+         "value": "1 200 000,00", "clause": f"{docs['check-vat']}/9.9"},
+        {"key": f"{docs['check-date']}/contract_end_date", "answer": "typed",
+         "value": "31.12.2027", "clause": f"{docs['check-date']}/5.1"},
+    )
+    report = _load(cli, path)
+    assert report["accepted"] == {"confirm": 0, "correct": 1, "absent": 0}
+    assert report["errors"] == [
+        {"key": f"{docs['check-vat']}/amount_with_vat", "reason": "clause_unknown"},
+    ]
+    assert db.execute(
+        "SELECT clause_key FROM field_decision WHERE document_id = %s", (docs["check-date"],)
+    ).fetchone() == ("5.1",)
+    text = cli("check", "load", path)
+    assert "пункта нет в договоре" in text.stdout

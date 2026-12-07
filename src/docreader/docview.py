@@ -14,6 +14,7 @@ from typing import Any
 
 from docreader import catalog, render
 from docreader.checks import CellState
+from docreader.decisions import Shown, allowed_actions
 from docreader.errors import DocreaderError
 from docreader.fields import FIELD_NAMES
 from docreader.fieldview import FieldStatusView, FieldsView, FieldView
@@ -42,6 +43,8 @@ class FieldRow:
     quote: str
     where: str
     link: Link | None
+    actions: tuple[str, ...] = ()  # decision actions open for the field (research R-6)
+    shown: Shown | None = None  # the field as shown, for the decision check (R-4)
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,18 @@ def _row(document_id: str, field: FieldView, text_sha256: str,
             word = f"⚠ {word}"
         reasons = "; ".join(status.reasons)
         decision = render.field_decision_line(status) or ""
+    actions: tuple[str, ...] = ()
+    shown: Shown | None = None
+    if status is not None:
+        allowed = allowed_actions(
+            status.status, field.result, has_decision=status.decision is not None, stale=False
+        )
+        actions = tuple(sorted(a.value for a in allowed))
+        if actions:
+            shown = Shown(
+                document_id, field.field, field.result, field.value_normalized, status.status,
+                status.flags, status.decision, status.decision_normalized,
+            )
     where = _where(field)
     return FieldRow(
         field=field.field,
@@ -108,6 +123,8 @@ def _row(document_id: str, field: FieldView, text_sha256: str,
         quote=render.one_line(field.quote) if field.result == "found" and field.quote else "",
         where=where,
         link=_link(document_id, field, text_sha256, where),
+        actions=actions,
+        shown=shown,
     )
 
 

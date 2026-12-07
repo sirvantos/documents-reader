@@ -47,6 +47,7 @@ class EvalStage(StrEnum):
     GOLD_BLIND = "gold_blind"
     CHECKS = "checks"
     HIGHLIGHT = "highlight"
+    REVIEW_TIME = "review_time"
 
 
 class CheckOutcome(StrEnum):

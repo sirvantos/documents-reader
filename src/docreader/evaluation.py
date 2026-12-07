@@ -150,6 +150,32 @@ def write_record(
     return record
 
 
+def record_review_time(
+    conn: psycopg.Connection, settings: Settings, *,
+    values: int, screen_seconds: int, page_seconds: int, label: str,
+) -> dict[str, Any]:
+    """Write the SC-004 time measurement of the screen against the queue page (12e, R-9)."""
+    if values < 1:
+        raise UserError("--values: целое число значений, не меньше 1")
+    if screen_seconds <= 0 or page_seconds <= 0:
+        raise UserError("Время экрана и страницы должно быть больше нуля")
+    metrics: dict[str, Any] = {
+        "values": values,
+        "screen_seconds": screen_seconds,
+        "page_seconds": page_seconds,
+        "screen_per_value": round(screen_seconds / values, 1),
+        "page_per_value": round(page_seconds / values, 1),
+        "ratio": round(screen_seconds / page_seconds, 2),
+    }
+    record = write_record(
+        conn, stage=EvalStage.REVIEW_TIME, label=label,
+        provenance={"code_version": code_version()},
+        gold_sha256=None, questions_sha256=None, reviewed_share=None, blind_summary=None,
+        metrics=metrics, cases=[], review_file=None, from_file=None,
+    )
+    return {"id": record, "label": label, **metrics}
+
+
 def reviewed_share(conn: psycopg.Connection) -> float | None:
     """Share of `gold_field` rows with a path from the review page; None for an empty gold."""
     total, reviewed = conn.execute(

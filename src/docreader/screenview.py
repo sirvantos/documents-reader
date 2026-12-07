@@ -67,6 +67,7 @@ _AREAS = (
     ("questions", "Вопросы и ответы", "12c"),
     ("documents", "Список документов", "12d"),
     ("fields", "Таблица полей", "12d"),
+    ("queue", "Очередь просмотра", "12e"),
     ("page", "Просмотр страницы", "12b"),
 )
 _NO_DATA_MESSAGE = "Данных пока нет — добавьте договоры: docreader add ПАПКА"
@@ -80,8 +81,10 @@ QUESTIONS_HINT = (
 )
 DOCUMENTS_HINT = "Выберите договор в списке."
 FIELDS_HINT = "Таблица полей выбранного договора."
+QUEUE_HINT = "Значения, которые ждут решения, по одному."
 # areas already built, with what they say before any input
-_READY = {"page": PAGE_HINT, "documents": DOCUMENTS_HINT, "fields": FIELDS_HINT}
+_READY = {"page": PAGE_HINT, "documents": DOCUMENTS_HINT, "fields": FIELDS_HINT,
+          "queue": QUEUE_HINT}
 
 
 def _probe(service: str, load: Callable[[], Any]) -> ServiceStatus:
@@ -133,7 +136,7 @@ def _questions_area(statuses: list[ServiceStatus]) -> tuple[AreaState, str]:
 
 
 def build_screen_view(documents: int, statuses: list[ServiceStatus]) -> ScreenView:
-    """The four areas in layout order, from the document count and service states."""
+    """The five areas in layout order, from the document count and service states."""
     areas: list[AreaView] = []
     for area, title, feature in _AREAS:
         if area == "questions":

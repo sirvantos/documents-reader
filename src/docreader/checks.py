@@ -605,17 +605,20 @@ def run_checks(
         for number, doc_id in enumerate(chosen, 1):
             if on_document is not None:
                 on_document(doc_id, number, len(chosen))
-            loaded = load_document(conn, doc_id)
-            if loaded is None:  # the extraction vanished since the selection
-                report.skipped.append(SkippedCheck(doc_id, SKIP_NO_EXTRACTION))
-                continue
-            doc, extraction_run_id = loaded
-            evaluation = evaluate_document(
-                doc, settings.checks,
-                document_needs_review=document_needs_review(conn, doc_id),
-                decisions=load_decisions(conn, doc_id),
-            )
-            _store(conn, settings, run_id, doc_id, extraction_run_id, evaluation)
+            # the lock before reading: a decision stored meanwhile (12e, analyze U1) is read
+            with conn.transaction():
+                stages.lock(conn, doc_id, Stage.CHECKS)
+                loaded = load_document(conn, doc_id)
+                if loaded is None:  # the extraction vanished since the selection
+                    report.skipped.append(SkippedCheck(doc_id, SKIP_NO_EXTRACTION))
+                    continue
+                doc, extraction_run_id = loaded
+                evaluation = evaluate_document(
+                    doc, settings.checks,
+                    document_needs_review=document_needs_review(conn, doc_id),
+                    decisions=load_decisions(conn, doc_id),
+                )
+                _store(conn, settings, run_id, doc_id, extraction_run_id, evaluation)
             counts = Counter(ev.status.status.value for ev in evaluation.values())
             report.documents.append(CheckedDocument(
                 doc_id,

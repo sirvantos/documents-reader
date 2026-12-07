@@ -294,14 +294,17 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   review page and its answers, review files, generated questions, exports) hold contract
   values and are never sent. `eval highlight pick|load` (feature 12b, SC-003): `pick` writes
   a file of quotes of found field values; the analyst opens each on the screen (`ui`) and
-  marks «верно»/«неверно» in the file; `load` records the shares in stage `highlight`. The
+  marks «верно»/«неверно» in the file; `load` records the shares in stage `highlight`. `eval review-time --values N --screen MM:SS
+  --page MM:SS [--label] [--json]` (feature 12e, SC-004) writes the review-time measurement as a
+  results-table record of stage `review_time`; its output may be sent. The
   terminal output (numbers, ids, field names, paths) may be sent to the agent; the marks file
   `eval/highlight-….csv` is never sent.
 - `uv run docreader check [ID…] [--all] [--again]` — rule checks and statuses of the six prototype
   fields of extracted contracts (feature 06); no model runs. `check summary` (counts of
   statuses per field); `check queue` (local queue page in `$DOCREADER_DATA_DIR/checks/queue-…/`,
   the analyst's decisions are downloaded as a file); `check load FILE` (decisions from that
-  file); `check report [--label]` (usefulness of the rules by the feature 02 gold set, a
+  file); `check undo ID FIELD [--json]` (feature 12e: removes the analyst's decision and recomputes
+  the field status; output: ids, field and status only, may be sent to the agent); `check report [--label]` (usefulness of the rules by the feature 02 gold set, a
   results-table record of stage `checks`). The terminal output of every `check` command
   (counts, ids, field, rule and status names, reasons) may be sent to the agent; the queue
   page, `cards.json`, the answers file and the report review CSV hold contract values and are
@@ -338,6 +341,11 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   Its answers are contract text, so with real contracts the page is never sent or screenshotted
   to the agent (the address line still may be). The «Документы» tab (feature 12d) shows file
   names, field values and quotes of contracts, so with real contracts the page is never sent or
-  screenshotted to the agent (the address line still may be).
+  screenshotted to the agent (the address line still may be). Since feature 12e the screen writes
+  analyst decisions (buttons in the field table and the «Очередь» tab, through `decisions.py`, the
+  same record as `check load`). The «Очередь» tab shows values, quotes and pages of contracts, so
+  with real contracts it is never sent or screenshotted to the agent (the address line still may
+  be). On this server the demo set is `scripts/demo_review.py` (only with a throwaway data dir and
+  the `docreader_demo` database; it refuses otherwise).
 - On this dev server, manual CLI runs use a throwaway data dir and database
   (`docreader_demo`), never `~/docreader-data` or the `docreader` database (see tasks T050).

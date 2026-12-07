@@ -14,14 +14,17 @@ import pytest
 
 from docreader.screenview import AreaView, ScreenView, build_screen_view
 
-ORDER = ["questions", "documents", "fields", "page"]
+ORDER = ["questions", "documents", "fields", "queue", "page"]  # 12e: the queue tab
 TITLES = {
     "questions": "Вопросы и ответы",
     "documents": "Список документов",
     "fields": "Таблица полей",
+    "queue": "Очередь просмотра",
     "page": "Просмотр страницы",
 }
-FEATURES = {"questions": "12c", "documents": "12d", "fields": "12d", "page": "12b"}
+FEATURES = {
+    "questions": "12c", "documents": "12d", "fields": "12d", "queue": "12e", "page": "12b",
+}
 ADD_HINT = "docreader add ПАПКА"
 
 
@@ -30,7 +33,7 @@ def _areas(view: ScreenView) -> dict[str, AreaView]:
 
 
 @pytest.mark.parametrize("documents", [0, 3])
-def test_four_areas_in_layout_order_with_titles_and_features(documents: int) -> None:
+def test_five_areas_in_layout_order_with_titles_and_features(documents: int) -> None:
     view = build_screen_view(documents, [])
     assert [a.area for a in view.areas] == ORDER
     for a in view.areas:
@@ -41,7 +44,7 @@ def test_four_areas_in_layout_order_with_titles_and_features(documents: int) -> 
 
 def test_empty_registry_shows_no_data_with_add_hint() -> None:
     areas = _areas(build_screen_view(0, []))
-    for name in ("documents", "fields", "page"):
+    for name in ("documents", "fields", "queue", "page"):
         assert areas[name].state == "no_data", name
         assert ADD_HINT in areas[name].message, name
     assert areas["questions"].state == "ready"  # feature 12c
@@ -60,6 +63,7 @@ def test_documents_areas_have_their_hints() -> None:  # feature 12d
     areas = _areas(build_screen_view(3, []))
     assert areas["documents"].message == "Выберите договор в списке."
     assert areas["fields"].message == "Таблица полей выбранного договора."
+    assert areas["queue"].message == "Значения, которые ждут решения, по одному."  # 12e
 
 
 def test_view_is_rebuilt_not_cached() -> None:
@@ -209,7 +213,7 @@ def test_questions_area_names_missing_services() -> None:
     assert SERVICE_NAMES["llm"] in q.message
     assert "запустите сервер модели" in q.message
     assert SERVICE_NAMES["embedding"] not in q.message
-    for name in ("documents", "fields", "page"):
+    for name in ("documents", "fields", "queue", "page"):
         assert with_docs[name] == _areas(build_screen_view(2, []))[name]
 
 

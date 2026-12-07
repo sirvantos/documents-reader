@@ -443,3 +443,34 @@ def test_empty_filter_keeps_every_row_in_order(text: str | None) -> None:
 
 def test_filter_returns_a_tuple() -> None:
     assert isinstance(docview.filter_rows(filter_rows_fixture(), "d-"), tuple)
+
+
+# --- feature 12e: the decision actions of a row (T008; research R-10) -----------------------
+
+
+def test_actions_and_shown_of_rows() -> None:
+    from docreader.decisions import Shown
+
+    table = docview.build_fields_table(DOC, view(), statuses(
+        **{GROSS: FieldStatusView("needs_review", ("НДС не сходится",), None, None, True,
+                                  ("document_needs_review",), None),
+           CUSTOMER: FieldStatusView("accepted", (), "correct", "Гамма", True,
+                                     ("human_corrected",), "Гамма")},
+    ))
+    rows = rows_by_field(table)
+    assert rows[GROSS].actions == ("absent", "confirm", "correct")
+    assert rows[GROSS].shown == Shown(DOC, GROSS, "found", "1200000.00", "needs_review",
+                                      ("document_needs_review",), None, None)
+    assert rows[NET].actions == ("absent", "correct")  # rejected: nothing to confirm
+    assert rows[NET].shown == Shown(DOC, NET, "rejected", None, "rejected", (), None, None)
+    assert rows[CUSTOMER].actions == ("absent", "confirm", "correct", "undo")
+    assert rows[CUSTOMER].shown == Shown(DOC, CUSTOMER, "found", "Альфа", "accepted",
+                                         ("human_corrected",), "correct", "Гамма")
+    for name in (NUMBER, CONTRACTOR, END):  # accepted / not found without a decision
+        assert rows[name].actions == () and rows[name].shown is None, name
+
+
+def test_no_actions_without_statuses() -> None:
+    table = docview.build_fields_table(DOC, view(), None)
+    for row in rows_by_field(table).values():
+        assert row.actions == () and row.shown is None
