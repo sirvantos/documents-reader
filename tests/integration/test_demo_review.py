@@ -134,6 +134,8 @@ def test_body_fills_a_queue_and_prints_only_counts(  # type: ignore[no-untyped-d
     assert len(cards) >= 3
     assert any(c["system"]["result"] == "rejected" for c in cards)
     assert any(c["system"]["result"] == "not_found" for c in cards)
+    # a found value waits for review too, so «Подтвердить» and key 1 can be tried by hand
+    assert any(c["system"]["result"] == "found" for c in cards)
 
 
 def test_body_leaves_earlier_documents_alone(  # type: ignore[no-untyped-def]

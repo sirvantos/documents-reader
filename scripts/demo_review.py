@@ -60,10 +60,15 @@ def guard(env: Mapping[str, str], *, home: Path, repo: Path = REPO) -> tuple[str
     return url, data_dir
 
 
-def _make_values_parseable(conn: Any, document_id: str, names: Sequence[str]) -> None:
+def _make_values_parseable(
+    conn: Any, document_id: str, names: Sequence[str], *, vat_mismatch: bool = False
+) -> None:
     """Give found amounts and the date a normalized value the rules can read (the span
-    text of `insert_extraction` is not a number)."""
-    normalized = {names[3]: "1000000.00", names[4]: "1200000.00", names[5]: "2030-12-31"}
+    text of `insert_extraction` is not a number). With `vat_mismatch` the amount with VAT
+    does not follow from the one without it, so both found amounts wait for review and
+    can be confirmed on the screen."""
+    with_vat = "1150000.00" if vat_mismatch else "1200000.00"
+    normalized = {names[3]: "1000000.00", names[4]: with_vat, names[5]: "2030-12-31"}
     with conn.transaction():
         for field, value in normalized.items():
             conn.execute(
@@ -110,8 +115,12 @@ def build(database_url: str, data_dir: Path) -> dict[str, int]:
         ]
         values = 0
         for index, document in enumerate(documents):
-            insert_extraction(conn, document["id"], variants=mixes[index % len(mixes)])
-            _make_values_parseable(conn, document["id"], FIELD_NAMES)
+            mix = mixes[index % len(mixes)]
+            insert_extraction(conn, document["id"], variants=mix)
+            # documents whose amounts are both found get a VAT mismatch in turn
+            amounts_found = not ({FIELD_NAMES[3], FIELD_NAMES[4]} & set(mix))
+            _make_values_parseable(conn, document["id"], FIELD_NAMES,
+                                   vat_mismatch=amounts_found and index % 2 == 1)
             values += len(FIELD_NAMES)
         checks.run_checks(conn, settings, ids, all_=False, again=True)
         queue = len(queue_cards(conn, settings, ids))
