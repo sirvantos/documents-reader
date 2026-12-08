@@ -97,7 +97,7 @@ description: "Task list for feature 12g (branch 020): intake and processing on t
 
 - [X] T016 [P] [sonnet] Docs: `README.md` — the «Приём» tab (folder or files, processing as `process`, stop after the current document, questions closed while processing); `CLAUDE.md` «Commands» — the `ui` paragraph: since feature 12g the screen takes in and processes contracts through `pipeline.process`, on this server only with a throwaway data dir and `docreader_demo` (stops at the first model stage); the «Приём» tab shows ids, stages, states and reasons and the names of rejected files, so with real contracts it is never sent or screenshotted to the agent (the address line still may be); `docs/tech-context.md` — «Карта фич» row 12g done (plan of feature 12g) and the «Экран для аналитика» row: 12g — the only part of the screen that runs stages
 - [X] T017 [opus] Quickstart А1–А2 on this server (throwaway data dir, `docreader_demo`, `DOCREADER_FORBID_MODELS=1`, synthetic contracts without scans from `tests/synthetic/make_pdfs.py`; `/config` and handler calls without a browser), fix what fails test-first; record «Итоги А» in `specs/020-intake-on-screen/quickstart.md`; `scripts/check.sh` and `docker compose run --rm tests` pass
-- [ ] T018 [analyst] Quickstart Б1–Б3 on the Mac (with `dm`, not `drb`); the agent records the answers in `quickstart.md` «Итоги Б» and in `docs/tech-context.md`
+- [X] T018 [analyst] Quickstart Б1–Б3 on the Mac (with `dm`, not `drb`); the agent records the answers in `quickstart.md` «Итоги Б» and in `docs/tech-context.md`
 
 ---
 
