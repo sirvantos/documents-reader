@@ -109,11 +109,14 @@ field_decision`, `checks.recheck` документа. Команда `docreader 
 
 ## R-6. Какие действия доступны (правило решения)
 
-**Decision**: чистая функция `allowed_actions(status, system_result, has_decision, stale)
--> frozenset[Action]`, `Action` ∈ {`confirm`, `correct`, `absent`, `undo`}:
+**Decision**: чистая функция `allowed_actions(status, system_result, decision, stale)
+-> frozenset[Action]` (`decision` — вид решения поля или None), `Action` ∈ {`confirm`,
+`correct`, `absent`, `undo`}:
 - поля устарели (`stale`) — ничего;
 - есть решение (действующее или нет) — `correct`, `absent`, `undo`, и `confirm`, если
-  `system_result == "found"`;
+  `system_result == "found"`; кроме уже принятого: после `confirm` нет `confirm`, после
+  `absent` нет `absent` (`correct` остаётся — можно исправить на другое значение;
+  решение аналитика 2026-12-08: повтор того же решения ничего не меняет);
 - нет решения, статус `needs_review` или `rejected` — `correct`, `absent`, и `confirm`,
   если `system_result == "found"`;
 - иначе (`accepted`, `not_found` без решения) — ничего (FR-013, уточнение 2026-12-07).

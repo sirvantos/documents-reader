@@ -65,22 +65,27 @@ _IN_QUEUE = (FieldStatus.NEEDS_REVIEW.value, FieldStatus.REJECTED.value)
 
 
 def allowed_actions(
-    status: str, system_result: str, *, has_decision: bool, stale: bool
+    status: str, system_result: str, *, decision: str | None, stale: bool
 ) -> frozenset[Action]:
     """The actions open for a field (research R-6; FR-001, FR-005, FR-013).
 
-    Nothing on stale checks. A field with a decision may get another decision or lose it.
-    A field without one is decided only while it waits for review (`needs_review`,
-    `rejected`, as the queue of feature 06); `accepted` and `not_found` are view only.
-    Confirming needs a value the system found.
+    `decision` is the kind of the field's decision (confirm / correct / absent) or None.
+    Nothing on stale checks. A field with a decision may get another decision or lose it,
+    but the confirmation or «absent» it already has is not offered again (analyst,
+    2026-12-08); a correction stays open, it may give another value. A field without a
+    decision is decided only while it waits for review (`needs_review`, `rejected`, as the
+    queue of feature 06); `accepted` and `not_found` are view only. Confirming needs a
+    value the system found.
     """
-    if stale or (not has_decision and status not in _IN_QUEUE):
+    if stale or (decision is None and status not in _IN_QUEUE):
         return frozenset()
     out = {Action.CORRECT, Action.ABSENT}
-    if has_decision:
+    if decision is not None:
         out.add(Action.UNDO)
     if system_result == "found":
         out.add(Action.CONFIRM)
+    if decision in (Action.CONFIRM.value, Action.ABSENT.value):
+        out.discard(Action(decision))
     return frozenset(out)
 
 
@@ -234,7 +239,7 @@ def _locked_current(conn: psycopg.Connection, settings: Settings, shown: Shown |
 
 def _allowed(now: Shown) -> frozenset[Action]:
     return allowed_actions(
-        now.status, now.system_result, has_decision=now.decision_kind is not None, stale=False
+        now.status, now.system_result, decision=now.decision_kind, stale=False
     )
 
 

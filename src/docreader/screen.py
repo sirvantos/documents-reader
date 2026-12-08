@@ -672,7 +672,8 @@ def _queue_show(
         message = f"{message} {exc}".strip()
     system = card["system"]
     allowed = decisions.allowed_actions(
-        card["status"], system["result"], has_decision=card["decision"] is not None, stale=False
+        card["status"], system["result"],
+        decision=None if card["decision"] is None else card["decision"]["kind"], stale=False,
     )
     open_actions = [a for a in ("confirm", "correct", "absent") if decisions.Action(a) in allowed]
     actions = (*open_actions, "skip")

@@ -5,7 +5,7 @@
 ## 1. Программный вход (`src/docreader/decisions.py`, без Gradio)
 
 ```text
-allowed_actions(status, system_result, has_decision, stale) -> frozenset[Action]
+allowed_actions(status, system_result, decision, stale) -> frozenset[Action]
 current(conn, settings, document_id, field) -> Shown
     # DocreaderError: документ не найден, полей нет, проверки устарели
 typed_decision(conn, document_id, field, text, clause) -> Decision      # kind=correct
@@ -31,7 +31,8 @@ undo(conn, settings, document_id, field, shown: Shown | None) -> UndoResult
 
 Под строкой поля, у которого `actions` не пусто, — кнопки в порядке: «Подтвердить»
 (`confirm`), «Исправить» (`correct`), «В договоре нет» (`absent`), «Отменить решение»
-(`undo`). «Исправить» показывает: поле «Значение, как в договоре», поле «Пункт
+(`undo`); кнопка уже принятого решения («Подтвердить» после «подтверждено», «В договоре
+нет» после «в договоре нет») не показывается (R-6). «Исправить» показывает: поле «Значение, как в договоре», поле «Пункт
 (необязательно)», «Сохранить» (и Enter в поле значения). После сохранения:
 
 | Исход | Что видно |

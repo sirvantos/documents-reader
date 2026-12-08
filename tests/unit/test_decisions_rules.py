@@ -19,50 +19,72 @@ STATUSES = ("accepted", "needs_review", "rejected", "not_found")
 RESULTS = ("found", "not_found", "rejected", "failed")
 
 
-def _expected(status: str, result: str, has_decision: bool, stale: bool) -> set[Action]:
+DECISIONS = (None, "confirm", "correct", "absent")
+
+
+def _expected(status: str, result: str, decision: str | None, stale: bool) -> set[Action]:
     if stale:
         return set()
-    if not has_decision and status not in ("needs_review", "rejected"):
+    if decision is None and status not in ("needs_review", "rejected"):
         return set()
     out = {Action.CORRECT, Action.ABSENT}
-    if has_decision:
+    if decision is not None:
         out.add(Action.UNDO)
     if result == "found":
         out.add(Action.CONFIRM)
+    # the decision already taken is not offered again (analyst, 2026-12-08); a correction
+    # stays open: it may give another value
+    if decision in ("confirm", "absent"):
+        out.discard(Action(decision))
     return out
 
 
 @pytest.mark.parametrize(
-    ("status", "result", "has_decision", "stale"),
-    list(itertools.product(STATUSES, RESULTS, (False, True), (False, True))),
+    ("status", "result", "decision", "stale"),
+    list(itertools.product(STATUSES, RESULTS, DECISIONS, (False, True))),
 )
-def test_every_combination(status: str, result: str, has_decision: bool, stale: bool) -> None:
-    got = allowed_actions(status, result, has_decision=has_decision, stale=stale)
+def test_every_combination(status: str, result: str, decision: str | None, stale: bool) -> None:
+    got = allowed_actions(status, result, decision=decision, stale=stale)
     assert isinstance(got, frozenset)
-    assert set(got) == _expected(status, result, has_decision, stale)
+    assert set(got) == _expected(status, result, decision, stale)
 
 
 def test_named_cases() -> None:
-    assert allowed_actions("needs_review", "found", has_decision=False, stale=False) == {
+    assert allowed_actions("needs_review", "found", decision=None, stale=False) == {
         Action.CONFIRM, Action.CORRECT, Action.ABSENT,
     }
     # nothing to confirm when the system found nothing (feature 06: agree_without_value)
-    assert allowed_actions("needs_review", "not_found", has_decision=False, stale=False) == {
+    assert allowed_actions("needs_review", "not_found", decision=None, stale=False) == {
         Action.CORRECT, Action.ABSENT,
     }
-    assert allowed_actions("rejected", "rejected", has_decision=False, stale=False) == {
+    assert allowed_actions("rejected", "rejected", decision=None, stale=False) == {
         Action.CORRECT, Action.ABSENT,
     }
     # accepted and not found without a decision: view only (clarification 2026-12-07)
-    assert allowed_actions("accepted", "found", has_decision=False, stale=False) == frozenset()
-    assert allowed_actions("not_found", "not_found", has_decision=False, stale=False) == (
+    assert allowed_actions("accepted", "found", decision=None, stale=False) == frozenset()
+    assert allowed_actions("not_found", "not_found", decision=None, stale=False) == (
         frozenset()
     )
     # a decision can be changed or undone, whatever status it gave
-    assert allowed_actions("accepted", "found", has_decision=True, stale=False) == {
+    assert allowed_actions("accepted", "found", decision="correct", stale=False) == {
         Action.CONFIRM, Action.CORRECT, Action.ABSENT, Action.UNDO,
     }
-    assert allowed_actions("needs_review", "found", has_decision=True, stale=True) == frozenset()
+    assert allowed_actions("needs_review", "found", decision="confirm", stale=True) == (
+        frozenset()
+    )
+
+
+def test_taken_decision_not_offered_again() -> None:
+    # confirmed: no second «Подтвердить» (analyst, 2026-12-08)
+    assert allowed_actions("accepted", "found", decision="confirm", stale=False) == {
+        Action.CORRECT, Action.ABSENT, Action.UNDO,
+    }
+    # «в договоре нет» taken: no second «В договоре нет»
+    assert allowed_actions("not_found", "found", decision="absent", stale=False) == {
+        Action.CONFIRM, Action.CORRECT, Action.UNDO,
+    }
+    # corrected: another correction may give another value
+    assert Action.CORRECT in allowed_actions("accepted", "found", decision="correct", stale=False)
 
 
 def test_action_values() -> None:

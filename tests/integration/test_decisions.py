@@ -204,6 +204,19 @@ def test_no_decision_on_an_accepted_field(db, settings, docs) -> None:  # type: 
     assert decision_of(db, doc, GROSS) is None
 
 
+def test_the_same_decision_twice_is_refused(db, settings, docs) -> None:  # type: ignore[no-untyped-def]
+    # the decision already taken is not offered again (analyst, 2026-12-08)
+    doc = docs["check-vat"]
+    for decision in (CONFIRM, ABSENT):
+        after = decide(db, settings, current(db, settings, doc, GROSS), decision)
+        before = counts(db)
+        with pytest.raises(DecisionRejected) as exc:
+            decide(db, settings, after, decision)
+        assert exc.value.code == "not_allowed"
+        assert counts(db) == before
+        assert decision_of(db, doc, GROSS)[0] == decision.kind.value
+
+
 def test_a_changed_decision_replaces_the_old_one(db, settings, docs) -> None:  # type: ignore[no-untyped-def]
     doc = docs["check-vat"]
     after = decide(db, settings, current(db, settings, doc, GROSS), CONFIRM)

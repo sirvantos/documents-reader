@@ -103,7 +103,7 @@ def _row(document_id: str, field: FieldView, text_sha256: str,
     shown: Shown | None = None
     if status is not None:
         allowed = allowed_actions(
-            status.status, field.result, has_decision=status.decision is not None, stale=False
+            status.status, field.result, decision=status.decision, stale=False
         )
         actions = tuple(sorted(a.value for a in allowed))
         if actions:
