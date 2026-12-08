@@ -120,19 +120,34 @@ def service_statuses(settings: Settings) -> list[ServiceStatus]:
     return statuses
 
 
+_OK = (ServiceState.READY, ServiceState.DISABLED)
+
+
 def questions_ready(statuses: list[ServiceStatus]) -> bool:
-    return all(s.state in (ServiceState.READY, ServiceState.DISABLED) for s in statuses)
+    """The window may ask when the language model answers (feature 12f, research R-8).
+
+    The table route needs only the language model; the search model and the reranker are
+    needed by the text route alone, which reports them as a service error when missing.
+    """
+    return not any(s.service == "llm" and s.state not in _OK for s in statuses)
+
+
+def _missing(statuses: list[ServiceStatus], services: tuple[str, ...]) -> list[str]:
+    return [
+        f"{SERVICE_NAMES.get(s.service, s.service)} — {s.message}"
+        for s in statuses
+        if s.service in services and s.state not in _OK
+    ]
 
 
 def _questions_area(statuses: list[ServiceStatus]) -> tuple[AreaState, str]:
-    if questions_ready(statuses):
-        return AreaState.READY, QUESTIONS_HINT
-    parts = [
-        f"{SERVICE_NAMES.get(s.service, s.service)} — {s.message}"
-        for s in statuses
-        if s.state not in (ServiceState.READY, ServiceState.DISABLED)
-    ]
-    return AreaState.SERVICES_MISSING, "Вопросы недоступны: " + "; ".join(parts)
+    if not questions_ready(statuses):
+        parts = _missing(statuses, ("llm", "embedding", "reranker"))
+        return AreaState.SERVICES_MISSING, "Вопросы недоступны: " + "; ".join(parts)
+    text_missing = _missing(statuses, ("embedding", "reranker"))
+    if text_missing:
+        return AreaState.READY, "Ответы по тексту недоступны: " + "; ".join(text_missing)
+    return AreaState.READY, QUESTIONS_HINT
 
 
 def build_screen_view(documents: int, statuses: list[ServiceStatus]) -> ScreenView:

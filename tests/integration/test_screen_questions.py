@@ -61,7 +61,7 @@ def ask_variant(
 ) -> screen.QuestionArea:
     use_model(recorded(variant))
     v = ANSWER_VARIANTS[variant]
-    return screen.question_ask(settings, v.question, v.document, history)
+    return screen.question_ask(settings, v.question, v.document, "auto", history)
 
 
 def cli_answer(db, use_model, variant: str) -> answer.Answer:
@@ -123,18 +123,22 @@ def test_a_new_answer_goes_first_and_the_old_one_stays(indexed, settings,
         ANSWER_VARIANTS["payment"].question,
     ]
     assert second.history[1] == first.history[0]
-    views = screen.question_views(settings, second.history)
+    views = [body for _, body in screen.question_views(settings, second.history)]
     assert len(views) == 2
     assert all(v.marks == [] for v in views)
     assert views[0].outcome == AnswerOutcome.NOT_FOUND and views[0].shown_open is True
     assert views[1].shown_open is False
 
 
-def test_counting_question_gets_the_warning_of_ask(
+def test_counting_question_with_the_document_gets_the_route_note(
     indexed, settings, use_model, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # the recording answers one exact question: the counting cue is checked on the
-    # question the analyst typed, the model gets the recorded one
+    # feature 12f (plan «Отступления» 4): the window routes as `ask --auto`; a counting
+    # question with the «Договор» field goes to the text route with the note `not_a_count`
+    # instead of the 12c warning. The recording answers one exact question: the cue is
+    # checked on the question the analyst typed, the model gets the recorded one.
+    from docreader import routeview
+
     v = ANSWER_VARIANTS["payment"]
     real_ask = answer.ask
     monkeypatch.setattr(
@@ -142,10 +146,12 @@ def test_counting_question_gets_the_warning_of_ask(
         lambda conn, s, question, **kw: real_ask(conn, s, v.question, **kw),
     )
     use_model(recorded("payment"))
-    area = screen.question_ask(settings, "Сколько договоров с оплатой?", v.document, None)
+    area = screen.question_ask(settings, "Сколько договоров с оплатой?", v.document, "auto",
+                               None)
     assert area.ok is True
-    view = screen.question_views(settings, area.history)[0]
-    assert view.warnings[0] == render.COUNTING_WARNING
+    route, _ = screen.question_views(settings, area.history)[0]
+    assert route.notes == (routeview.SCREEN_NOT_A_COUNT_FIELD,)
+    assert route.warnings == ()
 
 
 def test_reread_document_marks_the_answer_stale(db, indexed, settings, use_model) -> None:
@@ -154,7 +160,7 @@ def test_reread_document_marks_the_answer_stale(db, indexed, settings, use_model
         "UPDATE document_text SET text_sha256 = %s WHERE document_id = 'D-0001'", ("c" * 64,)
     )
     db.commit()
-    view = screen.question_views(settings, history)[0]
+    view = screen.question_views(settings, history)[0][1]
     assert view.marks == [
         "Ответ устарел: договор D-0001 прочитан заново после ответа;"
         " выделение может не совпадать."
@@ -168,7 +174,7 @@ def test_removed_document_marks_the_answer_and_drops_its_links(
     entry = ask_variant(settings, use_model, "payment").history[0]
     entry = dataclasses.replace(entry, shas={**entry.shas, "D-0002": text_sha(db, "D-0002")})
     assert cli("remove", "D-0002", "--yes").exit_code == 0
-    view = screen.question_views(settings, [entry])[0]
+    view = screen.question_views(settings, [entry])[0][1]
     assert "Договор D-0002 удалён из реестра; его ссылки недоступны." in view.marks
     assert all(p.link is not None for p in view.shown if not p.clause_id.startswith("D-0002"))
 
@@ -231,7 +237,7 @@ def test_window_writes_prints_and_logs_nothing(
     caplog.set_level(logging.DEBUG)
     capsys.readouterr()
     area = ask_variant(settings, use_model, "payment")
-    views = screen.question_views(settings, area.history)
+    views = [body for _, body in screen.question_views(settings, area.history)]
     link = views[0].confirmed[0].link
     assert link is not None
     screen.page_open_link(settings, PORT, link, None)
@@ -294,7 +300,8 @@ def test_two_questions_at_once_run_one_after_the_other(
     results: list[screen.QuestionArea] = []
     threads = [
         threading.Thread(
-            target=lambda: results.append(screen.question_ask(settings, "Вопрос?", "", None))
+            target=lambda: results.append(
+                screen.question_ask(settings, "Вопрос?", "", "auto", None))
         )
         for _ in range(2)
     ]
@@ -315,7 +322,7 @@ def test_the_lock_is_released_after_an_error(
 
     monkeypatch.setattr(answer, "ask", broken)
     with pytest.raises(RuntimeError):
-        screen.question_ask(settings, "Вопрос?", "", None)
+        screen.question_ask(settings, "Вопрос?", "", "auto", None)
     assert screen._MODEL_LOCK.acquire(timeout=1)
     screen._MODEL_LOCK.release()
 
@@ -326,7 +333,7 @@ def test_empty_question_is_not_sent(indexed, settings, use_model, question: str)
 
     history = ask_variant(settings, use_model, "payment").history
     model = use_model(ScriptedModel())
-    area = screen.question_ask(settings, question, "", history)
+    area = screen.question_ask(settings, question, "", "auto", history)
     assert area.ok is False
     assert area.status == "Пустой вопрос — введите вопрос о договорах"
     assert area.history == history
@@ -342,7 +349,7 @@ def test_model_server_down_gives_the_reason_and_keeps_history(
 
     history = ask_variant(settings, use_model, "payment").history
     use_model(ScriptedModel(models_error=httpx2.ConnectError("refused")))
-    area = screen.question_ask(settings, "Какой срок оплаты?", "D-0001", history)
+    area = screen.question_ask(settings, "Какой срок оплаты?", "D-0001", "auto", history)
     assert area.ok is False
     assert "Модель недоступна по адресу" in area.status
     assert "Traceback" not in area.status
@@ -350,7 +357,7 @@ def test_model_server_down_gives_the_reason_and_keeps_history(
 
 
 def test_forbidden_models_give_the_reason(indexed, settings) -> None:
-    area = screen.question_ask(settings, "Какой срок оплаты?", "D-0001", None)
+    area = screen.question_ask(settings, "Какой срок оплаты?", "D-0001", "auto", None)
     assert area.ok is False
     assert "языковая модель не запускается (DOCREADER_FORBID_MODELS)" in area.status
     assert area.history == []
@@ -360,7 +367,7 @@ def test_unparsed_model_answer_is_a_failed_answer(indexed, settings, use_model) 
     from tests.fakes.llm import ScriptedModel
 
     use_model(ScriptedModel("не JSON", "не JSON", "не JSON"))
-    area = screen.question_ask(settings, "Какой срок оплаты?", "D-0001", None)
+    area = screen.question_ask(settings, "Какой срок оплаты?", "D-0001", "auto", None)
     assert area.ok is True
     assert area.history[0].answer.outcome == AnswerOutcome.FAILED
     assert "ошибка ответа модели: ответ модели не по форме после 3 попыток" in area.status
@@ -373,7 +380,7 @@ def test_unparsed_model_answer_is_a_failed_answer(indexed, settings, use_model) 
 def test_document_field_limits_the_question(indexed, settings, use_model) -> None:
     use_model(recorded("parties"))
     v = ANSWER_VARIANTS["parties"]
-    area = screen.question_ask(settings, v.question, f" {v.document} ", None)
+    area = screen.question_ask(settings, v.question, f" {v.document} ", "auto", None)
     assert area.ok is True
     got = area.history[0].answer
     assert got.document_id == "D-0001"
@@ -397,7 +404,7 @@ def test_empty_document_field_asks_all_contracts(
         return _answer(document_id=document_id, claims=[], shown=[])
 
     monkeypatch.setattr(answer, "ask", fake_ask)
-    area = screen.question_ask(settings, "Вопрос?", document, None)
+    area = screen.question_ask(settings, "Вопрос?", document, "auto", None)
     assert seen == [None]
     assert area.status.startswith("Вопрос по всем договорам — ")
 
@@ -409,7 +416,7 @@ def test_unknown_document_gives_the_reason_of_ask(cli, indexed, settings, use_mo
     expected = cli("ask", "Какой срок оплаты?", "--document", "D-9999")
     assert expected.exit_code != 0
     use_model(ScriptedModel())
-    area = screen.question_ask(settings, "Какой срок оплаты?", "D-9999", None)
+    area = screen.question_ask(settings, "Какой срок оплаты?", "D-9999", "auto", None)
     assert area.ok is False
     assert area.status and area.status in expected.stderr
 
@@ -418,7 +425,7 @@ def test_the_open_page_is_not_an_input_of_the_question() -> None:
     import inspect
 
     assert list(inspect.signature(screen.question_ask).parameters) == [
-        "settings", "question", "document", "history",
+        "settings", "question", "document", "route", "history",  # route: feature 12f
     ]
 
 
