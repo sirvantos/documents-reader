@@ -348,6 +348,11 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   same record as `check load`). The «Очередь» tab shows values, quotes and pages of contracts, so
   with real contracts it is never sent or screenshotted to the agent (the address line still may
   be). On this server the demo set is `scripts/demo_review.py` (only with a throwaway data dir and
-  the `docreader_demo` database; it refuses otherwise).
+  the `docreader_demo` database; it refuses otherwise). Since feature 12g the screen takes in and
+  processes contracts (the «Приём» tab) through `pipeline.process`, the same function as `process`;
+  on this server only with a throwaway data dir and the `docreader_demo` database, where it stops at
+  the first model stage (`DOCREADER_FORBID_MODELS`). The «Приём» tab shows ids, stages, states,
+  reasons and the names of rejected files, so with real contracts the page is never sent or
+  screenshotted to the agent (the address line still may be).
 - On this dev server, manual CLI runs use a throwaway data dir and database
   (`docreader_demo`), never `~/docreader-data` or the `docreader` database (see tasks T050).

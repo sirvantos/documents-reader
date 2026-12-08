@@ -54,6 +54,7 @@ class ProcessRequest:
     paths: tuple[Path, ...] = ()
     ids: tuple[str, ...] = ()
     label: str | None = None
+    note: str | None = None  # the intake note of the documents taken in (12g: from the screen)
 
 
 @dataclass(frozen=True)
@@ -154,6 +155,18 @@ class ProcessResult:
     stop: Stop | None
     seconds: float
     events: tuple[ProcessEvent, ...] = field(default=(), compare=False)
+    # the stop button of the screen (12g, research R-2): stopped on request, and the stage
+    # whose next document was not started (None — right after intake)
+    stop_requested: bool = False
+    stop_stage: Stage | None = None
+
+
+class StopRequested(KeyboardInterrupt):
+    """Raised before a document when `should_stop()` is True.
+
+    A KeyboardInterrupt, so every stage function closes its run as on Ctrl+C: the documents
+    before are kept, the next one is not started (12g, research R-2).
+    """
 
 
 # --- rules ---------------------------------------------------------------------------------
@@ -291,6 +304,7 @@ def intake_ids(report: Mapping) -> tuple[str, ...]:
 
 OnEvent = Callable[[ProcessEvent], None]
 OnDocument = Callable[[str, int, int], None]
+ShouldStop = Callable[[], bool]
 
 
 def _run_stage(
@@ -469,17 +483,20 @@ def process(
     settings: Settings,
     request: ProcessRequest,
     on_event: OnEvent | None = None,
+    should_stop: ShouldStop | None = None,
 ) -> ProcessResult:
     """Take in the paths and run every stage in order for the documents in scope.
 
     Raises UserError (another processing command runs; a path not found) before anything
     is done; every other outcome is in `ProcessResult.outcome` (research R-9).
+    `should_stop` (the screen, 12g) is asked after intake and before each document; on True
+    the processing stops as on Ctrl+C, with `stop_requested` in the result.
     """
     locked = conn.execute("SELECT pg_try_advisory_lock(%s)", (PROCESS_LOCK_KEY,)).fetchone()
     if not locked or not locked[0]:
         raise UserError(BUSY)
     try:
-        return _process(conn, settings, request, on_event)
+        return _process(conn, settings, request, on_event, should_stop)
     finally:
         conn.execute("SELECT pg_advisory_unlock(%s)", (PROCESS_LOCK_KEY,))
 
@@ -489,6 +506,7 @@ def _process(
     settings: Settings,
     request: ProcessRequest,
     on_event: OnEvent | None,
+    should_stop: ShouldStop | None = None,
 ) -> ProcessResult:
     started = time.monotonic()
     events: list[ProcessEvent] = []
@@ -504,6 +522,12 @@ def _process(
     stop: Stop | None = None
     docs: set[str] | None = set()
     unknown: tuple[str, ...] = ()
+    requested: dict[str, Any] = {"on": False, "stage": None}
+
+    def check_stop(stage: Stage | None) -> None:
+        if should_stop is not None and should_stop():
+            requested["on"], requested["stage"] = True, stage
+            raise StopRequested
 
     def finish(outcome: Outcome) -> ProcessResult:
         if outcome is Outcome.DONE and not stage_runs:
@@ -518,11 +542,15 @@ def _process(
             stop=stop,
             seconds=round(time.monotonic() - started, 3),
             events=tuple(events),
+            stop_requested=requested["on"],
+            stop_stage=requested["stage"],
         )
 
     from_intake: tuple[str, ...] = ()
     if request.paths:
-        taken = intake.run_intake(conn, settings, list(request.paths), label=request.label)
+        taken = intake.run_intake(
+            conn, settings, list(request.paths), note=request.note, label=request.label
+        )
         intake_event = intake_done(taken.report, str(taken.report_path))
         from_intake = intake_ids(taken.report)
         emit(intake_event)
@@ -533,6 +561,11 @@ def _process(
     known = {doc_id for (doc_id,) in conn.execute("SELECT id FROM document")}
     unknown = unknown_ids(request, known)
     docs = scope(request, from_intake, known)
+
+    try:
+        check_stop(None)
+    except StopRequested:
+        return finish(Outcome.INTERRUPTED)
 
     services = check_services(conn, settings, docs)
     emit(services)
@@ -548,6 +581,7 @@ def _process(
                 if index == 1:
                     emit(StageStarted(stage, number, len(STAGES), total))
                 emit(DocumentStarted(stage, doc_id, index, total))
+                check_stop(stage)
 
             before = _last_run_id(conn)
             try:

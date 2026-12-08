@@ -29,8 +29,9 @@ def test_left_column_tabs_have_ids(
     assert status == 200
     config = json.loads(body)
     tabs = [c for c in config["components"] if c["type"] == "tabitem"]
-    assert [t["props"]["label"] for t in tabs] == ["Вопросы", "Документы", "Очередь"]
-    assert [t["props"]["id"] for t in tabs] == ["questions", "documents", "queue"]
+    # feature 12g added «Приём» (`id="intake"`) after them (test_screen_intake.py)
+    assert [t["props"]["label"] for t in tabs][:3] == ["Вопросы", "Документы", "Очередь"]
+    assert [t["props"]["id"] for t in tabs][:3] == ["questions", "documents", "queue"]
 
 
 # --- T010 (US1): the routed answer in the window --------------------------------------
