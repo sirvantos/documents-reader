@@ -474,3 +474,32 @@ def test_no_actions_without_statuses() -> None:
     table = docview.build_fields_table(DOC, view(), None)
     for row in rows_by_field(table).values():
         assert row.actions == () and row.shown is None
+
+
+# --- the row a click in the document list chose (12e, Mac check Б1: IndexError) ---
+
+
+def _list_row(doc: str) -> docview.DocListRow:
+    empty = docview.PartyCell("—", "")
+    return docview.DocListRow(doc, f"{doc}.pdf", empty, empty, empty, ())
+
+
+def test_pick_row_by_the_id_in_the_clicked_row() -> None:
+    rows = (_list_row("D-0001"), _list_row("D-0002"), _list_row("D-0003"))
+    # the table was sorted in the browser: the index is not the place in `rows`
+    assert docview.pick_row(rows, [0, 1], ["D-0003", "x.pdf"]) is rows[2]
+
+
+def test_pick_row_without_the_clicked_document() -> None:
+    rows = (_list_row("D-0001"),)
+    # the rows kept for the tab are empty or stale (the screen was restarted): no guess
+    assert docview.pick_row((), [5, 0], ["D-0009"]) is None
+    assert docview.pick_row(rows, [0, 0], ["D-0009"]) is None
+
+
+def test_pick_row_by_index_only_without_a_row_value() -> None:
+    rows = (_list_row("D-0001"), _list_row("D-0002"))
+    assert docview.pick_row(rows, [1, 0], None) is rows[1]
+    assert docview.pick_row(rows, 0, []) is rows[0]
+    assert docview.pick_row(rows, [2, 0], None) is None
+    assert docview.pick_row(rows, [-1, 0], None) is None

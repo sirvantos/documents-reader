@@ -227,6 +227,24 @@ def _party_text(cell: PartyCell) -> str:
     return f"{cell.text} ⚠ {cell.mark}" if cell.mark else cell.text
 
 
+def pick_row(
+    rows: Sequence[DocListRow], index: object, row_value: Sequence[object] | None
+) -> DocListRow | None:
+    """The row a click in the document list chose, or None when it is not in `rows`.
+
+    The clicked row's own ID (first cell) decides: the index is the place in the browser's
+    table, which may be sorted there or newer than the rows kept for the tab (a restarted
+    screen). Only without a row value the index is used, and only when it is in range.
+    """
+    if row_value:
+        doc = str(row_value[0])
+        return next((row for row in rows if row.document_id == doc), None)
+    place = index[0] if isinstance(index, list | tuple) and index else index
+    if isinstance(place, int) and 0 <= place < len(rows):
+        return rows[place]
+    return None
+
+
 def table_cells(rows: Sequence[DocListRow]) -> list[list[str]]:
     """The rows of `gr.Dataframe`: a value and its mark share one cell."""
     return [

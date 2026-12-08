@@ -1171,9 +1171,25 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
         def on_select(
             rows: tuple[docview.DocListRow, ...], text: str | None, event: gr.SelectData, state: Any
         ) -> list[Any]:
-            # `rows` is the shown (filtered) tuple: the clicked index maps into it
-            index = event.index[0] if isinstance(event.index, list | tuple) else event.index
-            row = rows[index]
+            # `rows` is the shown (filtered) tuple; the clicked row's own ID decides, the
+            # browser's table may be sorted or older than `rows` (12e, Mac check Б1)
+            row = docview.pick_row(rows, event.index, event.row_value)
+            lists: list[Any] = [gr.update(), gr.update(), gr.update()]
+            if row is None:  # the kept rows are stale: re-read the list, then look again
+                try:
+                    fresh, fresh_shown, table = list_update(text)
+                except DocreaderError as exc:
+                    return [
+                        None, questionview.md_text(str(exc)),
+                        *(gr.update() for _ in select_outputs[2:]),
+                    ]
+                row = docview.pick_row(fresh_shown, event.index, event.row_value)
+                if row is None:
+                    return [
+                        None, "Список обновлён — выберите договор ещё раз.", fresh,
+                        fresh_shown, table, *(gr.update() for _ in select_outputs[5:]),
+                    ]
+                lists = [fresh, fresh_shown, table]
             try:
                 opened = document_open(settings, port, row.document_id, state)
             except DocreaderError as exc:  # the document was removed: re-read the list
@@ -1189,7 +1205,7 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             md = questionview.md_text
             return [
                 (row.document_id, 0, ""), md(docview.review_line(row)),
-                gr.update(), gr.update(), gr.update(), *draw(opened.page), row.document_id, "",
+                *lists, *draw(opened.page), row.document_id, "",
                 "\n\n".join([md("\n".join(details.lines)), f"Копия: {md(details.copy)}"]),
                 gr.update(label=f"Страницы ({len(details.pages)})"),
                 docview.page_cells(details.pages),
