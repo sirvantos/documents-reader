@@ -112,10 +112,23 @@ class ModelClient:
         attempts = getattr(exc, "n_attempts", None)
         return AnswerFormError(int(attempts) if attempts else self.settings.max_retries + 1)
 
-    def check(self) -> str:
-        """The id of the model the server serves: `settings.model` if listed, else the first."""
+    def check(self, timeout_s: float | None = None) -> str:
+        """The id of the model the server serves: `settings.model` if listed, else the first.
+
+        `timeout_s` — the wait of a service check (`guards.CHECK_TIMEOUT_S`); without it
+        the work timeout of the settings.
+        """
+        client = self._openai if timeout_s is None else self._openai.with_options(
+            timeout=float(timeout_s)
+        )
         try:
-            ids = [m.id for m in self._openai.models.list()]
+            ids = [m.id for m in client.models.list()]
+        except openai.APITimeoutError as exc:
+            waited = self.settings.timeout_s if timeout_s is None else timeout_s
+            raise ModelUnavailable(
+                f"Модель не ответила за {waited:g} с по адресу {self.settings.base_url} — "
+                "проверьте сервер модели"
+            ) from exc
         except (openai.APIConnectionError, openai.APIStatusError) as exc:
             raise self._unavailable() from exc
         if self.settings.model in ids:

@@ -16,7 +16,7 @@ from typing import Any
 from docreader import embedding, llm, reranker
 from docreader.config import Settings
 from docreader.errors import EnvironmentProblem, ModelUnavailable
-from docreader.guards import models_forbidden
+from docreader.guards import CHECK_TIMEOUT_S, models_forbidden
 
 
 class ServiceState(StrEnum):
@@ -97,7 +97,7 @@ def _probe(service: str, load: Callable[[], Any]) -> ServiceStatus:
         state = ServiceState.FORBIDDEN if models_forbidden() else ServiceState.UNAVAILABLE
         return ServiceStatus(service, state, str(exc))
     try:
-        client.check()
+        client.check(timeout_s=CHECK_TIMEOUT_S)
     except ModelUnavailable as exc:
         return ServiceStatus(service, ServiceState.UNAVAILABLE, str(exc))
     return ServiceStatus(service, ServiceState.READY, "")
