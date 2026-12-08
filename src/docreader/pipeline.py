@@ -32,7 +32,7 @@ from docreader import (
 )
 from docreader.config import Settings
 from docreader.errors import EnvironmentProblem, UserError
-from docreader.guards import ModelsForbidden
+from docreader.guards import CHECK_TIMEOUT_S, ModelsForbidden
 from docreader.ids import format_document_id, parse_document_id
 from docreader.stages import STAGES, Stage, State
 
@@ -442,9 +442,9 @@ def _check_one(stage: Stage, settings: Settings) -> None:
     if stage is Stage.RECOGNITION:
         ocr_engines.load_engine(settings.recognition, settings.data_dir)
     elif stage is Stage.EXTRACTION:
-        llm.load_client(settings.extraction).check()
+        llm.load_client(settings.extraction).check(timeout_s=CHECK_TIMEOUT_S)
     elif stage is Stage.INDEXING:
-        embedding.load_embedder(settings.embedding).check()
+        embedding.load_embedder(settings.embedding).check(timeout_s=CHECK_TIMEOUT_S)
 
 
 def check_services(

@@ -13,6 +13,9 @@ from collections.abc import Mapping
 from docreader.errors import EnvironmentProblem
 
 FORBID_MODELS_ENV = "DOCREADER_FORBID_MODELS"
+# How long the check of a model server before any work waits for its answer: a server alive
+# but not answering must not hold `process` or the screen for the work timeout.
+CHECK_TIMEOUT_S = 10
 
 
 class ModelsForbidden(EnvironmentProblem):

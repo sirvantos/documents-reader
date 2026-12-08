@@ -65,12 +65,22 @@ class Embedder:
             "запустите сервер модели поиска"
         )
 
-    def _request(self, texts: list[str]) -> tuple[str, list[list[float]]]:
+    def _request(
+        self, texts: list[str], timeout_s: float | None = None
+    ) -> tuple[str, list[list[float]]]:
+        client = self._client if timeout_s is None else self._client.with_options(
+            timeout=float(timeout_s)
+        )
         try:
-            answer = self._client.embeddings.create(
+            answer = client.embeddings.create(
                 model=self.settings.model, input=texts, encoding_format="float"
             )
         except openai.APITimeoutError as exc:
+            if timeout_s is not None:  # the service check
+                raise ModelUnavailable(
+                    f"Модель поиска не ответила за {timeout_s:g} с по адресу "
+                    f"{self.settings.base_url} — проверьте сервер модели поиска"
+                ) from exc
             raise ModelUnavailable(
                 f"модель поиска не ответила (тайм-аут {self.settings.timeout_s} с)"
             ) from exc
@@ -89,9 +99,12 @@ class Embedder:
             )
         return answer.model, [_unit(list(item.embedding)) for item in items]
 
-    def check(self) -> EmbedderInfo:
-        """The model the server serves and its vector length, from one probe vector."""
-        served, (vector,) = self._request([_PROBE])
+    def check(self, timeout_s: float | None = None) -> EmbedderInfo:
+        """The model the server serves and its vector length, from one probe vector.
+
+        `timeout_s` — the wait of a service check (`guards.CHECK_TIMEOUT_S`).
+        """
+        served, (vector,) = self._request([_PROBE], timeout_s)
         self._dims = len(vector)
         return EmbedderInfo(served_model=served or self.settings.model, dims=self._dims)
 

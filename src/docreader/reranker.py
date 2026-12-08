@@ -72,11 +72,21 @@ class Reranker:
         self.settings = settings
         self._client = client
 
-    def _post(self, query: str, documents: list[str]) -> object:
+    def _post(
+        self, query: str, documents: list[str], timeout_s: float | None = None
+    ) -> object:
         body = {"model": self.settings.model, "query": query, "documents": documents}
         try:
-            response = self._client.post("rerank", json=body)
+            if timeout_s is None:
+                response = self._client.post("rerank", json=body)
+            else:
+                response = self._client.post("rerank", json=body, timeout=float(timeout_s))
         except httpx2.TimeoutException as exc:
+            if timeout_s is not None:  # the service check
+                raise ModelUnavailable(
+                    f"Реранкер не ответил за {timeout_s:g} с по адресу "
+                    f"{self.settings.base_url} — проверьте сервер реранкера"
+                ) from exc
             raise ModelUnavailable(
                 f"реранкер не ответил (тайм-аут {self.settings.timeout_s} с)"
             ) from exc
@@ -132,9 +142,12 @@ class Reranker:
         _, scores = self._scores(self._post(query, docs), len(docs))
         return scores
 
-    def check(self) -> RerankerInfo:
-        """The model the server serves, from one probe pair."""
-        served, _ = self._scores(self._post(_PROBE, [_PROBE]), 1)
+    def check(self, timeout_s: float | None = None) -> RerankerInfo:
+        """The model the server serves, from one probe pair.
+
+        `timeout_s` — the wait of a service check (`guards.CHECK_TIMEOUT_S`).
+        """
+        served, _ = self._scores(self._post(_PROBE, [_PROBE], timeout_s), 1)
         return RerankerInfo(served_model=served or self.settings.model)
 
 
