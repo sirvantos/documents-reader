@@ -9,6 +9,7 @@ import csv
 import io
 import itertools
 import json
+import re
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from docreader.blind import BlindReport
     from docreader.blind import PickReport as BlindPickReport
     from docreader.clauseview import ClauseView, Outline, OutlineRecord
+    from docreader.decisions import UndoResult
     from docreader.evaluation import (
         CompareReport,
         ExportReport,
@@ -1762,6 +1764,7 @@ _STAGE_WORDS = {
     "fields": "поля", "rules": "правила", "search_plain": "поиск без реранкера",
     "search_rerank": "поиск с реранкером", "gold_blind": "слепой контроль",
     "checks": "польза правил", "highlight": "выделение",
+    "review_time": "время просмотра",
 }
 
 
@@ -1783,6 +1786,14 @@ def _headline(stage: str, metrics: dict) -> str:
         return (
             f"разошлось {metrics.get('confirmed_differs', 0)} из {metrics['confirmed_pairs']}"
             f" при подтверждённом значении системы"
+        )
+    if stage == "review_time":
+        if "ratio" not in metrics:
+            return ""
+        return (
+            f"экран {metrics['screen_per_value']:.1f} с, страница "
+            f"{metrics['page_per_value']:.1f} с на значение, "
+            f"отношение {metrics['ratio']:.2f}"
         )
     if stage == "checks":
         o = metrics.get("overall", {})
@@ -2198,6 +2209,27 @@ def render_check_report_text(report: CheckReportRecord) -> str:
     return "\n".join(lines)
 
 
+def render_check_undo_text(result: UndoResult) -> str:
+    """Line of `check undo`: ids and status only, never a value."""
+    head = f"{result.document_id} {result.field}"
+    if not result.had_decision:
+        return f"{head}: решения не было, ничего не изменено"
+    return f"{head}: решение отменено; статус: {status_word(result.status)}"
+
+
+def render_check_undo_json(result: UndoResult) -> str:
+    return json.dumps(
+        {
+            "document_id": result.document_id,
+            "field": result.field,
+            "had_decision": result.had_decision,
+            "status": result.status,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
 def render_check_queue_json(built: QueueBuilt) -> str:
     return json.dumps(built.to_json(), ensure_ascii=False, indent=2)
 
@@ -2218,6 +2250,7 @@ def render_check_queue_text(built: QueueBuilt) -> str:
 _DECISION_WORDS = {"confirm": "подтверждено", "correct": "исправлено", "absent": "в договоре нет"}
 _LOAD_ERRORS = {
     "agree_without_value": "«верно» без найденного значения",
+    "clause_unknown": "пункта нет в договоре",
     "kind_invalid": "значение не приводится к виду поля",
     "unknown_card": "карточки нет в сборке",
     "unknown_answer": "неизвестный ответ",
@@ -2665,3 +2698,59 @@ def process_event_json(event: pipeline.ProcessEvent | pipeline.ProcessResult) ->
             "seconds": event.seconds,
         }
     return json.dumps(body, ensure_ascii=False)
+
+
+# --- review time (feature 12e, T017; the measurement of quickstart Б) ---------------
+
+_DURATION_PART = re.compile(r"[0-9]+")
+
+
+def parse_duration(text: str) -> int:
+    """Seconds from «MM:СС» or «Ч:ММ:СС»; the minutes of MM:СС are unbounded, the rest 0–59."""
+    error = ValueError(f"Время вида ММ:СС или Ч:ММ:СС, больше нуля: {text}")
+    parts = text.strip().split(":")
+    if len(parts) not in (2, 3) or not all(_DURATION_PART.fullmatch(p) for p in parts):
+        raise error
+    numbers = [int(p) for p in parts]
+    if len(numbers) == 2:
+        minutes, seconds = numbers
+        if seconds > 59:
+            raise error
+        total = minutes * 60 + seconds
+    else:
+        hours, minutes, seconds = numbers
+        if minutes > 59 or seconds > 59:
+            raise error
+        total = hours * 3600 + minutes * 60 + seconds
+    if total <= 0:
+        raise error
+    return total
+
+
+def format_duration(seconds: int) -> str:
+    """«М:СС» below an hour, «Ч:ММ:СС» from an hour on."""
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def render_review_time_text(record: dict) -> str:
+    """Output of `review-time` for one record: durations and ratios, no contract text."""
+    first = f"Запись {record['id']}: этап review_time"
+    if record["label"]:
+        first += f", метка «{record['label']}»"
+    screen = record["screen_seconds"]
+    page = record["page_seconds"]
+    return "\n".join(
+        [
+            first,
+            f"Значений: {record['values']}",
+            f"Экран: {format_duration(screen)} ({screen} с), "
+            f"{record['screen_per_value']:.1f} с на значение",
+            f"Страница очереди: {format_duration(page)} ({page} с), "
+            f"{record['page_per_value']:.1f} с на значение",
+            f"Отношение экран/страница: {record['ratio']:.2f}",
+        ]
+    )

@@ -157,8 +157,8 @@ def test_no_data_dir(cli, no_launch, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_load_page_empty_registry_and_after_add(cli, tmp_path: Path) -> None:
     settings = load_settings()
     page = screen.load_page(settings)
-    assert set(page) == {"questions", "documents", "fields", "page"}
-    for area in ("documents", "fields", "page"):
+    assert set(page) == {"questions", "documents", "fields", "queue", "page"}
+    for area in ("documents", "fields", "queue", "page"):
         assert ADD_HINT in page[area], area
 
     folder = tmp_path / "in"
@@ -166,7 +166,7 @@ def test_load_page_empty_registry_and_after_add(cli, tmp_path: Path) -> None:
     mk.make_digital(folder / "a.pdf", pages=1, text_seed="one")
     assert cli("add", folder).exit_code == 0
     page = screen.load_page(settings)
-    for area in ("documents", "fields", "page"):
+    for area in ("documents", "fields", "queue", "page"):
         assert ADD_HINT not in page[area], area
     assert "a.pdf" not in "".join(page.values())  # no document names in 12a
 
@@ -181,7 +181,7 @@ def test_load_page_database_gone_after_start(
 
     monkeypatch.setattr("docreader.db.connect", gone)
     page = screen.load_page(settings)
-    assert set(page) == {"questions", "documents", "fields", "page"}
+    assert set(page) == {"questions", "documents", "fields", "queue", "page"}
     for text in page.values():
         assert "Не удалось подключиться к базе данных" in text
         assert "Traceback" not in text
@@ -194,5 +194,5 @@ def test_load_page_services_forbidden_on_this_machine(cli) -> None:
     for name in ("языковая модель", "модель поиска", "реранкер"):
         assert name in q, name
     assert "не запускается" in q
-    for area in ("documents", "fields", "page"):
+    for area in ("documents", "fields", "queue", "page"):
         assert ADD_HINT in page[area], area

@@ -14,6 +14,7 @@ from typing import Any
 
 from docreader import catalog, render
 from docreader.checks import CellState
+from docreader.decisions import Shown, allowed_actions
 from docreader.errors import DocreaderError
 from docreader.fields import FIELD_NAMES
 from docreader.fieldview import FieldStatusView, FieldsView, FieldView
@@ -42,6 +43,8 @@ class FieldRow:
     quote: str
     where: str
     link: Link | None
+    actions: tuple[str, ...] = ()  # decision actions open for the field (research R-6)
+    shown: Shown | None = None  # the field as shown, for the decision check (R-4)
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,18 @@ def _row(document_id: str, field: FieldView, text_sha256: str,
             word = f"⚠ {word}"
         reasons = "; ".join(status.reasons)
         decision = render.field_decision_line(status) or ""
+    actions: tuple[str, ...] = ()
+    shown: Shown | None = None
+    if status is not None:
+        allowed = allowed_actions(
+            status.status, field.result, decision=status.decision, stale=False
+        )
+        actions = tuple(sorted(a.value for a in allowed))
+        if actions:
+            shown = Shown(
+                document_id, field.field, field.result, field.value_normalized, status.status,
+                status.flags, status.decision, status.decision_normalized,
+            )
     where = _where(field)
     return FieldRow(
         field=field.field,
@@ -108,6 +123,8 @@ def _row(document_id: str, field: FieldView, text_sha256: str,
         quote=render.one_line(field.quote) if field.result == "found" and field.quote else "",
         where=where,
         link=_link(document_id, field, text_sha256, where),
+        actions=actions,
+        shown=shown,
     )
 
 
@@ -208,6 +225,24 @@ def _party_text(cell: PartyCell) -> str:
     if cell.text == _NO_VALUE:
         return f"{_NO_VALUE} ({cell.mark})" if cell.mark else _NO_VALUE
     return f"{cell.text} ⚠ {cell.mark}" if cell.mark else cell.text
+
+
+def pick_row(
+    rows: Sequence[DocListRow], index: object, row_value: Sequence[object] | None
+) -> DocListRow | None:
+    """The row a click in the document list chose, or None when it is not in `rows`.
+
+    The clicked row's own ID (first cell) decides: the index is the place in the browser's
+    table, which may be sorted there or newer than the rows kept for the tab (a restarted
+    screen). Only without a row value the index is used, and only when it is in range.
+    """
+    if row_value:
+        doc = str(row_value[0])
+        return next((row for row in rows if row.document_id == doc), None)
+    place = index[0] if isinstance(index, list | tuple) and index else index
+    if isinstance(place, int) and 0 <= place < len(rows):
+        return rows[place]
+    return None
 
 
 def table_cells(rows: Sequence[DocListRow]) -> list[list[str]]:

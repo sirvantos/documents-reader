@@ -89,6 +89,13 @@ def test_statuses_of_every_field(db, settings, checked) -> None:
         "correct", "Исправленное Имя",
     )
     assert got[CONTRACTOR].decision_holds is False  # flag system_changed
+    # feature 12e (T008): the flags and the normalised decision value, for `Shown`
+    assert "system_changed" in got[CONTRACTOR].flags
+    assert got[CONTRACTOR].decision_normalized is not None
+    assert got[CUSTOMER].decision_normalized is None
+    stored = dict(db.execute(
+        "SELECT field, flags FROM field_status WHERE document_id = %s", (DOC,)).fetchall())
+    assert {f: v.flags for f, v in got.items()} == {f: tuple(v) for f, v in stored.items()}
 
 
 def test_no_statuses_without_checks(db, settings, contract) -> None:
@@ -167,7 +174,7 @@ def test_fields_json_has_status_and_text_sum(cli, checked) -> None:
     by_field = {f["field"]: f for f in data["fields"]}
     assert by_field[NUMBER]["status"] == {
         "status": "accepted", "reasons": [], "decision": None, "decision_value": None,
-        "decision_holds": True,
+        "decision_holds": True, "flags": [], "decision_normalized": None,
     }
     assert by_field[CONTRACTOR]["status"]["decision_holds"] is False
 

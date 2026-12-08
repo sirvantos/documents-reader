@@ -143,3 +143,80 @@ def test_queue_text_is_clean(cli, db, checked) -> None:  # type: ignore[no-untyp
     assert result.exit_code == 0, result.stderr
     assert "Очередь: checks/queue-" in result.stdout
     assert_check_output_clean(db, result.stdout + result.stderr)
+
+
+# --- queue_cards: the queue for the screen (feature 12e, T012; research R-8) ----------------
+
+
+def _settings():  # type: ignore[no-untyped-def]
+    from docreader.config import load_settings
+
+    return load_settings()
+
+
+def _page_cards(data_dir: Path, report: dict) -> list[dict]:
+    folder = _folder(data_dir, report)
+    return json.loads((folder / "cards.json").read_text(encoding="utf-8"))["cards"]
+
+
+def _without_image(card: dict) -> dict:
+    return {**card, "system": {**card["system"], "image": None}}
+
+
+def test_queue_cards_are_the_cards_of_the_page(cli, db, data_dir, checked) -> None:  # type: ignore[no-untyped-def]
+    from docreader.check_queue import queue_cards
+
+    before = sorted(p.relative_to(data_dir) for p in data_dir.rglob("*"))
+    cards = queue_cards(db, _settings())
+    assert sorted(p.relative_to(data_dir) for p in data_dir.rglob("*")) == before  # no file
+    page = _page_cards(data_dir, _json(cli, "queue"))
+    assert [c["key"] for c in cards] == [c["key"] for c in page]
+    extra = ("quote_start", "quote_end", "text_sha256")
+    for card, on_page in zip(cards, page, strict=True):
+        assert {k: v for k, v in card.items() if k not in extra} == _without_image(on_page)
+        assert card["system"]["image"] is None
+        if card["system"]["result"] == "found":
+            start, end = card["quote_start"], card["quote_end"]
+            assert isinstance(start, int) and isinstance(end, int) and start < end
+            text_sha = db.execute(
+                "SELECT text_sha256 FROM document_text WHERE document_id = %s",
+                (card["document_id"],),
+            ).fetchone()[0]
+            assert card["text_sha256"] == text_sha
+        else:
+            assert (card["quote_start"], card["quote_end"]) == (None, None)
+
+
+def test_queue_cards_leave_stale_documents_out(cli, db, checked) -> None:  # type: ignore[no-untyped-def]
+    from docreader.check_queue import queue_cards
+
+    doc = checked["check-words"]
+    db.execute("UPDATE document_text SET text_sha256 = %s WHERE document_id = %s",
+               ("0" * 64, doc))
+    cards = queue_cards(db, _settings())
+    assert cards and all(c["document_id"] != doc for c in cards)
+
+
+def test_queue_cards_without_decided_with_system_changed(cli, db, data_dir, checked) -> None:  # type: ignore[no-untyped-def]
+    from docreader import decisions
+    from docreader.check_queue import queue_cards
+    from docreader.checks import DecisionKind
+
+    settings = _settings()
+    first = queue_cards(db, settings)[0]
+    doc, field = first["document_id"], first["field"]
+    confirm = decisions.Decision(DecisionKind.ABSENT, None, None, None)
+    decisions.decide(db, settings, decisions.current(db, settings, doc, field), confirm)
+    keys = [c["key"] for c in queue_cards(db, settings)]
+    assert first["key"] not in keys
+    assert first["key"] not in [c["key"] for c in _page_cards(data_dir, _json(cli, "queue"))]
+    # the system value changes under the decision: the field is back, with system_changed
+    db.execute(
+        "UPDATE field_decision SET system_normalized = 'другое', system_result = 'found'"
+        " WHERE document_id = %s AND field = %s", (doc, field),
+    )
+    assert cli("check", doc, "--again").exit_code == 0
+    back = {c["key"]: c for c in queue_cards(db, settings)}
+    assert first["key"] in back
+    assert "system_changed" in back[first["key"]]["flags"]
+    assert back[first["key"]]["decision"]["kind"] == "absent"

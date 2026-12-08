@@ -54,10 +54,13 @@ class FieldStatusView:
     decision: str | None  # confirm / correct / absent
     decision_value: str | None  # the corrected value of a `correct` decision
     decision_holds: bool  # False when the system value changed after the decision
+    flags: tuple[str, ...] = ()  # the stored field_status.flags
+    decision_normalized: str | None = None  # field_decision.value_normalized
 
     def to_json(self) -> dict:
         data = asdict(self)
         data["reasons"] = list(self.reasons)
+        data["flags"] = list(self.flags)
         return data
 
 
@@ -106,9 +109,10 @@ def load_statuses(
     if checks.is_stale(stored, extraction_run_id=run_row[0], settings=settings.checks):
         return None
     decisions = {
-        field: (kind, value_text)
-        for field, kind, value_text in conn.execute(
-            "SELECT field, kind, value_text FROM field_decision WHERE document_id = %s",
+        field: (kind, value_text, normalized)
+        for field, kind, value_text, normalized in conn.execute(
+            "SELECT field, kind, value_text, value_normalized FROM field_decision "
+            "WHERE document_id = %s",
             (document_id,),
         )
     }
@@ -117,13 +121,15 @@ def load_statuses(
         "SELECT field, status, reasons, flags FROM field_status WHERE document_id = %s",
         (document_id,),
     ):
-        kind, value_text = decisions.get(field, (None, None))
+        kind, value_text, normalized = decisions.get(field, (None, None, None))
         result[field] = FieldStatusView(
             status=status,
             reasons=tuple(reasons),
             decision=kind,
             decision_value=value_text if kind == "correct" else None,
             decision_holds=checks.SYSTEM_CHANGED_FLAG not in flags,
+            flags=tuple(flags),
+            decision_normalized=normalized,
         )
     return result
 

@@ -38,7 +38,13 @@ def test_migration_is_listed_as_applied(db) -> None:
 
 def test_stage_check_equals_the_enum(db) -> None:
     assert _check_values(db, "eval_result", "stage") == {e.value for e in EvalStage}
-    assert _check_values(db, "eval_result", "stage") == OLD_STAGES | {"highlight"}
+
+
+def test_stage_check_right_after_0009(empty_database_url: str) -> None:
+    # later migrations add stages (0010: review_time); this one added only `highlight`
+    with psycopg.connect(empty_database_url, autocommit=True) as conn:
+        _apply_up_to(conn, "0009_highlight")
+        assert _check_values(conn, "eval_result", "stage") == OLD_STAGES | {"highlight"}
 
 
 @pytest.mark.parametrize("stage", sorted(OLD_STAGES | {"highlight"}))

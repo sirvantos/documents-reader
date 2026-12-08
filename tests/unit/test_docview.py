@@ -443,3 +443,63 @@ def test_empty_filter_keeps_every_row_in_order(text: str | None) -> None:
 
 def test_filter_returns_a_tuple() -> None:
     assert isinstance(docview.filter_rows(filter_rows_fixture(), "d-"), tuple)
+
+
+# --- feature 12e: the decision actions of a row (T008; research R-10) -----------------------
+
+
+def test_actions_and_shown_of_rows() -> None:
+    from docreader.decisions import Shown
+
+    table = docview.build_fields_table(DOC, view(), statuses(
+        **{GROSS: FieldStatusView("needs_review", ("НДС не сходится",), None, None, True,
+                                  ("document_needs_review",), None),
+           CUSTOMER: FieldStatusView("accepted", (), "correct", "Гамма", True,
+                                     ("human_corrected",), "Гамма")},
+    ))
+    rows = rows_by_field(table)
+    assert rows[GROSS].actions == ("absent", "confirm", "correct")
+    assert rows[GROSS].shown == Shown(DOC, GROSS, "found", "1200000.00", "needs_review",
+                                      ("document_needs_review",), None, None)
+    assert rows[NET].actions == ("absent", "correct")  # rejected: nothing to confirm
+    assert rows[NET].shown == Shown(DOC, NET, "rejected", None, "rejected", (), None, None)
+    assert rows[CUSTOMER].actions == ("absent", "confirm", "correct", "undo")
+    assert rows[CUSTOMER].shown == Shown(DOC, CUSTOMER, "found", "Альфа", "accepted",
+                                         ("human_corrected",), "correct", "Гамма")
+    for name in (NUMBER, CONTRACTOR, END):  # accepted / not found without a decision
+        assert rows[name].actions == () and rows[name].shown is None, name
+
+
+def test_no_actions_without_statuses() -> None:
+    table = docview.build_fields_table(DOC, view(), None)
+    for row in rows_by_field(table).values():
+        assert row.actions == () and row.shown is None
+
+
+# --- the row a click in the document list chose (12e, Mac check Б1: IndexError) ---
+
+
+def _list_row(doc: str) -> docview.DocListRow:
+    empty = docview.PartyCell("—", "")
+    return docview.DocListRow(doc, f"{doc}.pdf", empty, empty, empty, ())
+
+
+def test_pick_row_by_the_id_in_the_clicked_row() -> None:
+    rows = (_list_row("D-0001"), _list_row("D-0002"), _list_row("D-0003"))
+    # the table was sorted in the browser: the index is not the place in `rows`
+    assert docview.pick_row(rows, [0, 1], ["D-0003", "x.pdf"]) is rows[2]
+
+
+def test_pick_row_without_the_clicked_document() -> None:
+    rows = (_list_row("D-0001"),)
+    # the rows kept for the tab are empty or stale (the screen was restarted): no guess
+    assert docview.pick_row((), [5, 0], ["D-0009"]) is None
+    assert docview.pick_row(rows, [0, 0], ["D-0009"]) is None
+
+
+def test_pick_row_by_index_only_without_a_row_value() -> None:
+    rows = (_list_row("D-0001"), _list_row("D-0002"))
+    assert docview.pick_row(rows, [1, 0], None) is rows[1]
+    assert docview.pick_row(rows, 0, []) is rows[0]
+    assert docview.pick_row(rows, [2, 0], None) is None
+    assert docview.pick_row(rows, [-1, 0], None) is None

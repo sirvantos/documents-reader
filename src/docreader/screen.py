@@ -25,13 +25,19 @@ import socket
 import threading
 import time
 import webbrowser
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
+import psycopg
+
 from docreader import (
     answer,
+    catalog,
+    check_queue,
     db,
+    decisions,
     docview,
     fieldview,
     pageview,
@@ -42,6 +48,7 @@ from docreader import (
     screenview,
     table_answer,
 )
+from docreader.checks import DecisionKind
 from docreader.config import Settings
 from docreader.errors import DocreaderError
 from docreader.ids import parse_document_id
@@ -105,9 +112,11 @@ def launch_local(app: _Launchable, port: int, *, theme: Any = None) -> Any:
     """Start `app` on `HOST:port` without blocking; the only call of `launch` in the project.
 
     `theme` is passed through (Gradio 6 takes it in `launch`); there is no address parameter.
+    The page head is always `REVIEW_KEYS_JS` (the keys of the queue tab, no external link).
     """
     return app.launch(
         theme=theme,
+        head=REVIEW_KEYS_JS,
         server_name=HOST,
         server_port=port,
         share=False,
@@ -128,7 +137,7 @@ def launch_local(app: _Launchable, port: int, *, theme: Any = None) -> Any:
 
 def load_page_state(settings: Settings) -> tuple[dict[str, str], bool]:
     """Area texts and whether the question input is active, from one services check."""
-    areas = ("questions", "documents", "fields", "page")
+    areas = ("questions", "documents", "fields", "queue", "page")
     try:
         conn = db.connect(settings)
         try:
@@ -445,6 +454,344 @@ def document_open(
     )
 
 
+# --- decisions in the field table (feature 12e; contracts/review.md §2) ---
+
+_BUTTONS = (
+    ("confirm", "Подтвердить"),
+    ("correct", "Исправить"),
+    ("absent", "В договоре нет"),
+    ("undo", "Отменить решение"),
+)
+_DB_DOWN = (
+    "Не удалось сохранить решение: база данных недоступна — "
+    "проверьте, что PostgreSQL запущен, и повторите"
+)
+
+
+@dataclass(frozen=True)
+class FieldDecision:
+    """The outcome of a decision: a note, a refusal to show by the input, the table now."""
+
+    message: str
+    error: str
+    table: docview.FieldsTable
+
+
+def decision_buttons(row: docview.FieldRow) -> tuple[tuple[str, str], ...]:
+    """The (action, label) buttons of a row: only its open actions, in the fixed order."""
+    return tuple((a, label) for a, label in _BUTTONS if a in row.actions)
+
+
+def _decision_words(action: str, stored_text: str | None) -> str:
+    if action == "confirm":
+        return "подтверждено"
+    if action == "absent":
+        return "в договоре нет"
+    return f"исправлено на «{stored_text}»"
+
+
+def field_decide(
+    settings: Settings, port: int, shown: decisions.Shown, action: str, text: str, clause: str
+) -> FieldDecision:
+    """Store (or undo) the analyst's decision on one field and give the table read again.
+
+    A refused correction gives `error` and writes nothing; a conflict, an unknown document
+    or stale checks give a `message`; a database failure gives a fixed Russian `error`.
+    Prints and logs nothing.
+    """
+    doc, field = shown.document_id, shown.field
+    label = catalog.field(field).label
+    message = error = ""
+    try:
+        conn = db.connect(settings)
+        try:
+            if action == "undo":
+                decisions.undo(conn, settings, doc, field, shown)
+                message = f"Решение отменено: {label}"
+            else:
+                if action == "correct":
+                    decision = decisions.typed_decision(conn, doc, field, text, clause or None)
+                else:
+                    decision = decisions.Decision(DecisionKind(action), None, None, None)
+                decisions.decide(conn, settings, shown, decision)
+                message = f"Сохранено: {label} — {_decision_words(action, decision.value_text)}"
+        finally:
+            conn.close()
+    except decisions.Conflict as exc:
+        message = str(exc)
+    except decisions.DecisionRejected as exc:
+        error = str(exc)
+    except DocreaderError as exc:
+        message = str(exc)
+    except psycopg.Error:
+        error = _DB_DOWN
+    try:
+        table = document_open(settings, port, doc, None).fields
+    except DocreaderError as exc:
+        table = docview.FieldsTable(doc, "", (), str(exc), "")
+        message = message or str(exc)
+    except psycopg.Error:
+        table = docview.FieldsTable(doc, "", (), _DB_DOWN, "")
+        error = error or _DB_DOWN
+    return FieldDecision(message, error, table)
+
+
+# --- the «Очередь» tab (feature 12e; contracts/review.md §3) ---
+
+_KEY_BUTTONS = {
+    "Digit1": "review-confirm", "Numpad1": "review-confirm",
+    "Digit3": "review-correct", "Numpad3": "review-correct",
+    "Digit4": "review-absent", "Numpad4": "review-absent",
+    "Digit0": "review-skip", "Numpad0": "review-skip",
+}
+REVIEW_KEYS_JS = (
+    "<script>\n"
+    "document.addEventListener('keydown', function (ev) {\n"
+    "  const buttons = {"
+    + ", ".join(f"'{code}': '{elem}'" for code, elem in _KEY_BUTTONS.items())
+    + "};\n"
+    "  const elem = buttons[ev.code];\n"
+    "  if (!elem) { return; }\n"
+    "  if (ev.ctrlKey || ev.altKey || ev.metaKey) { return; }\n"
+    "  const tag = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : '';\n"
+    "  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') { return; }\n"
+    "  const holder = document.getElementById(elem);\n"
+    "  if (!holder) { return; }\n"
+    "  const button = holder.tagName === 'BUTTON' ? holder : holder.querySelector('button');\n"
+    "  if (!button || button.offsetParent === null) { return; }\n"
+    "  ev.preventDefault();\n"
+    "  button.click();\n"
+    "});\n"
+    "</script>"
+)
+_EMPTY_QUEUE = "Значений для просмотра нет"
+_KIND_WORDS = {"confirm": "подтверждено", "absent": "в договоре нет", "correct": "исправлено"}
+
+
+def next_card(keys: Sequence[str], current: str | None, skipped: frozenset[str]) -> str | None:
+    """The card to open after `current`: the next one not skipped, wrapping to the start.
+
+    When `current` is not in the queue (decided, removed) the first card not skipped opens.
+    `None` when every card left is skipped or none is left. The current card itself comes
+    back last, when it is the only one not skipped.
+    """
+    order = list(keys)
+    if current is not None and current in order:
+        at = order.index(current) + 1
+        order = order[at:] + order[:at]
+    return next((key for key in order if key not in skipped), None)
+
+
+@dataclass(frozen=True)
+class QueueState:
+    """What the tab keeps between actions: the open card, the skipped ones, its field as shown."""
+
+    current: str | None
+    skipped: frozenset[str]
+    shown: decisions.Shown | None
+
+
+@dataclass(frozen=True)
+class QueueView:
+    """The tab after an action: the card in words, its buttons and its page."""
+
+    state: QueueState
+    remaining: int
+    skipped: int
+    message: str
+    error: str
+    head: str
+    status: str
+    value: str
+    reasons: str
+    warning: str
+    quote: str
+    actions: tuple[str, ...]
+    page: PageArea | None
+    restart: bool
+
+
+_NO_CARD = QueueState(None, frozenset(), None)
+
+
+def _value_line(system: dict[str, Any]) -> str:
+    if system["result"] == "found":
+        return (
+            f"Значение системы: {system['normalized']}"
+            f" (как в тексте: «{render.one_line(system['value'] or '')}»)"
+        )
+    if system["result"] == "rejected":
+        return f"Предложение модели (не подтверждено): {system['value']}"
+    return "Значение системы: не найдено"
+
+
+def _changed_warning(decision: dict[str, Any] | None) -> str:
+    if decision is None:
+        return ""
+    words = _KIND_WORDS.get(decision["kind"], decision["kind"])
+    if decision["kind"] == "correct":
+        words = f"{words} — {decision['value']}"
+    return f"⚠ Значение системы изменилось после решения (прежнее решение: {words})"
+
+
+def _card_page(settings: Settings, port: int, card: dict[str, Any]) -> PageArea | None:
+    """The page of a found value opened on its quote; None for any other card."""
+    start, end = card["quote_start"], card["quote_end"]
+    if card["system"]["result"] != "found" or start is None or end is None or end <= start:
+        return None
+    link = questionview.Link(
+        card["document_id"], start, end, card["text_sha256"] or None, "цитата"
+    )
+    return page_open_link(settings, port, link, None)
+
+
+def _empty_view(skipped: frozenset[str], remaining: int, message: str) -> QueueView:
+    """No card to open: the queue is empty, or only skipped cards are left."""
+    only_skipped = remaining > 0
+    tail = f"Остались только пропущенные: {remaining}" if only_skipped else _EMPTY_QUEUE
+    return QueueView(
+        QueueState(None, skipped, None), remaining, len(skipped), f"{message} {tail}".strip(),
+        "", "", "", "", "", "", "", (), None, only_skipped,
+    )
+
+
+def _queue_show(
+    conn: psycopg.Connection, settings: Settings, port: int, cards: list[dict[str, Any]],
+    current: str | None, skipped: frozenset[str], message: str,
+) -> QueueView:
+    """Open `current` (None: nothing left to show) of the cards just read."""
+    skipped = skipped & {c["key"] for c in cards}
+    card = next((c for c in cards if c["key"] == current), None)
+    if card is None:
+        return _empty_view(skipped, len(cards), message)
+    doc, field = card["document_id"], card["field"]
+    try:
+        shown: decisions.Shown | None = decisions.current(conn, settings, doc, field)
+    except DocreaderError as exc:  # the checks went stale or the document is gone meanwhile
+        shown = None
+        message = f"{message} {exc}".strip()
+    system = card["system"]
+    allowed = decisions.allowed_actions(
+        card["status"], system["result"],
+        decision=None if card["decision"] is None else card["decision"]["kind"], stale=False,
+    )
+    open_actions = [a for a in ("confirm", "correct", "absent") if decisions.Action(a) in allowed]
+    actions = (*open_actions, "skip")
+    changed = "system_changed" in card["flags"]
+    return QueueView(
+        state=QueueState(card["key"], skipped, shown),
+        remaining=len(cards), skipped=len(skipped), message=message, error="",
+        head=f"{doc} · {catalog.field(field).label}",
+        status=render.status_word(card["status"]),
+        value=_value_line(system),
+        reasons="; ".join(card["reasons"]),
+        warning=_changed_warning(card["decision"]) if changed else "",
+        quote=render.one_line(system["quote"]) if system["quote"] else "",
+        actions=actions,
+        page=_card_page(settings, port, card),
+        restart=False,
+    )
+
+
+def _queue_failed(state: QueueState | None, text: str) -> QueueView:
+    """The queue could not be read or written: say why, keep the state."""
+    kept = state or _NO_CARD
+    return QueueView(
+        kept, 0, len(kept.skipped), "", text, "", "", "", "", "", "", (), None, False
+    )
+
+
+def queue_view(settings: Settings, port: int, state: QueueState | None) -> QueueView:
+    """The queue read now; the open card stays while it is still in the queue.
+
+    Prints, logs and writes nothing.
+    """
+    kept = state or _NO_CARD
+    try:
+        conn = db.connect(settings)
+        try:
+            cards = check_queue.queue_cards(conn, settings)
+            keys = [c["key"] for c in cards]
+            current = kept.current
+            if current not in keys:
+                current = next_card(keys, current, kept.skipped)
+            return _queue_show(conn, settings, port, cards, current, kept.skipped, "")
+        finally:
+            conn.close()
+    except DocreaderError as exc:
+        return _queue_failed(state, str(exc))
+    except psycopg.Error:
+        return _queue_failed(state, _DB_DOWN)
+
+
+def queue_restart(settings: Settings, port: int, state: QueueState | None) -> QueueView:
+    """Forget the skipped cards and open the first one."""
+    return queue_view(settings, port, _NO_CARD)
+
+
+def _store(
+    conn: psycopg.Connection, settings: Settings, shown: decisions.Shown | None, action: str,
+    text: str, clause: str,
+) -> tuple[str, str, bool]:
+    """Store one decision of the open card: (message, error, conflict).
+
+    An error means nothing is stored and the card stays; a conflict says the field changed.
+    """
+    if shown is None:
+        return decisions.CONFLICT_MESSAGE, "", True
+    doc, field = shown.document_id, shown.field
+    try:
+        if action == "correct":
+            decision = decisions.typed_decision(conn, doc, field, text, clause or None)
+        else:
+            decision = decisions.Decision(DecisionKind(action), None, None, None)
+        decisions.decide(conn, settings, shown, decision)
+    except decisions.Conflict as exc:
+        return str(exc), "", True
+    except decisions.DecisionRejected as exc:
+        return "", str(exc), False
+    except DocreaderError as exc:  # the document was removed meanwhile
+        return str(exc), "", False
+    label = catalog.field(field).label
+    return f"Сохранено: {label} — {_decision_words(action, decision.value_text)}", "", False
+
+
+def queue_decide(
+    settings: Settings, port: int, state: QueueState, action: str, text: str, clause: str
+) -> QueueView:
+    """Skip the open card or store the decision on it, then open the next card.
+
+    A refused correction gives `error` and keeps the card and the state; a conflict says so
+    and opens the first card of the queue as it is now; a removed document says so and opens
+    the next card. Prints and logs nothing.
+    """
+    current = state.current
+    if current is None:
+        return queue_view(settings, port, state)
+    skipped = state.skipped
+    message = ""
+    first = False
+    try:
+        conn = db.connect(settings)
+        try:
+            if action == "skip":
+                skipped = skipped | {current}
+            else:
+                message, error, first = _store(conn, settings, state.shown, action, text, clause)
+                if error:
+                    return replace(queue_view(settings, port, state), error=error)
+            cards = check_queue.queue_cards(conn, settings)
+            keys = [c["key"] for c in cards]
+            after = next_card(keys, None if first else current, skipped)
+            return _queue_show(conn, settings, port, cards, after, skipped, message)
+        finally:
+            conn.close()
+    except DocreaderError as exc:
+        return _queue_failed(state, str(exc))
+    except psycopg.Error:
+        return _queue_failed(state, _DB_DOWN)
+
+
 def page_open_number(
     settings: Settings, port: int, document_id: str, page: int, state: PageAreaState | None
 ) -> PageArea:
@@ -557,6 +904,44 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             with gr.Accordion("Получено", open=False):
                 gr.Markdown(md(view.provenance))
 
+        def draw_decisions(row: docview.FieldRow) -> None:
+            buttons = decision_buttons(row)
+            if not buttons or row.shown is None:
+                return
+            row_shown = row.shown
+            error_text = gr.Markdown("")
+            with gr.Column(visible=False) as editor:
+                value_box = gr.Textbox(label="Значение, как в договоре")
+                clause_box = gr.Textbox(label="Пункт (необязательно)")
+                save_button = gr.Button("Сохранить", size="sm")
+
+            def decide_row(
+                action: str, sel: Any, text: str = "", clause: str = ""
+            ) -> list[Any]:
+                result = field_decide(settings, port, row_shown, action, text, clause)
+                if result.error:  # the table is unchanged: keep the typed text
+                    return [gr.update(), questionview.md_text(result.error)]
+                return [(sel[0], sel[1] + 1, result.message), ""]
+
+            def on_save(sel: Any, text: str, clause: str) -> list[Any]:
+                return decide_row("correct", sel, text, clause)
+
+            with gr.Row():
+                for action, button_label in buttons:
+                    button = gr.Button(button_label, size="sm")
+                    if action == "correct":
+                        button.click(
+                            lambda: gr.update(visible=True), inputs=None, outputs=[editor]
+                        )
+                    else:
+                        button.click(
+                            lambda sel, action=action: decide_row(action, sel),
+                            inputs=[selected], outputs=[selected, error_text],
+                        )
+            save_inputs = [selected, value_box, clause_box]
+            save_button.click(on_save, inputs=save_inputs, outputs=[selected, error_text])
+            value_box.submit(on_save, inputs=save_inputs, outputs=[selected, error_text])
+
         def draw_table(table: docview.FieldsTable) -> None:
             md = questionview.md_text
             link_outputs = [*area_outputs, document, quote]
@@ -569,27 +954,35 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             for group in table.groups:
                 gr.Markdown(f"#### {md(group.title)}")
                 for row in group.rows:
-                    lines = [f"**{md(row.label)}**: {md(row.value)}", f"статус: {md(row.status)}"]
-                    if row.reasons:
-                        lines.append(f"причины: {md(row.reasons)}")
-                    if row.decision:
-                        lines.append(md(row.decision))
-                    if row.quote:
-                        lines.append(f"цитата: «{md(row.quote)}»")
-                    if row.where:
-                        lines.append(f"где: {md(row.where)}")
-                    gr.Markdown("\n\n".join(lines))
-                    if row.link is not None:
-                        field_link = row.link
+                    # one framed block per field: its buttons stand inside the frame, not
+                    # next to the name of the following field (12e, Mac check Б1)
+                    with gr.Column(variant="panel"):
+                        lines = [
+                            f"**{md(row.label)}**: {md(row.value)}", f"статус: {md(row.status)}"
+                        ]
+                        if row.reasons:
+                            lines.append(f"причины: {md(row.reasons)}")
+                        if row.decision:
+                            lines.append(md(row.decision))
+                        if row.quote:
+                            lines.append(f"цитата: «{md(row.quote)}»")
+                        if row.where:
+                            lines.append(f"где: {md(row.where)}")
+                        gr.Markdown("\n\n".join(lines))
+                        if row.link is not None:
+                            field_link = row.link
 
-                        def on_open(state: Any, link: questionview.Link = field_link) -> list[Any]:
-                            result = page_open_link(settings, port, link, state)
-                            doc_text, quote_text = link_fields(link)
-                            return [*draw(result), doc_text, quote_text]
+                            def on_open(
+                                state: Any, link: questionview.Link = field_link
+                            ) -> list[Any]:
+                                result = page_open_link(settings, port, link, state)
+                                doc_text, quote_text = link_fields(link)
+                                return [*draw(result), doc_text, quote_text]
 
-                        gr.Button(f"Открыть: {field_link.label}", size="sm").click(
-                            on_open, inputs=[area_state], outputs=link_outputs
-                        )
+                            gr.Button(f"Открыть: {field_link.label}", size="sm").click(
+                                on_open, inputs=[area_state], outputs=link_outputs
+                            )
+                        draw_decisions(row)
 
         with gr.Row():
             with gr.Column(scale=1):
@@ -633,18 +1026,47 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                                     headers=list(docview.PAGE_HEADERS), interactive=False,
                                     label="Страницы документа",
                                 )
+                        # (document id, redraw counter, note above the table) or None
                         selected = gr.State(None)
 
                         @gr.render(inputs=[selected])
-                        def draw_fields(chosen: str | None) -> None:
+                        def draw_fields(chosen: tuple[str, int, str] | None) -> None:
                             if chosen is None:
                                 return
+                            if chosen[2]:
+                                gr.Markdown(questionview.md_text(chosen[2]))
                             try:
-                                opened = document_open(settings, port, chosen, None)
+                                opened = document_open(settings, port, chosen[0], None)
                             except DocreaderError as exc:
                                 gr.Markdown(questionview.md_text(str(exc)))
                                 return
                             draw_table(opened.fields)
+
+                    with gr.Tab("Очередь"):
+                        area("queue")
+                        queue_refresh = gr.Button("Обновить", size="sm")
+                        queue_state = gr.State(None)
+                        queue_counter = gr.Markdown("")
+                        queue_note = gr.Markdown("")
+                        queue_card = gr.Markdown("")
+                        with gr.Row():
+                            confirm_button = gr.Button(
+                                "1 · верно", elem_id="review-confirm", visible=False
+                            )
+                            correct_button = gr.Button(
+                                "3 · другое значение", elem_id="review-correct", visible=False
+                            )
+                            absent_button = gr.Button(
+                                "4 · в договоре нет", elem_id="review-absent", visible=False
+                            )
+                            skip_button = gr.Button(
+                                "0 · пропустить", elem_id="review-skip", visible=False
+                            )
+                        with gr.Column(visible=False) as queue_editor:
+                            queue_value = gr.Textbox(label="Значение, как в договоре")
+                            queue_clause = gr.Textbox(label="Пункт (необязательно)")
+                            queue_save = gr.Button("Сохранить", size="sm")
+                        restart_button = gr.Button("Начать заново", visible=False)
             with gr.Column(scale=1):
                 area("page")
                 with gr.Row():
@@ -749,9 +1171,25 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
         def on_select(
             rows: tuple[docview.DocListRow, ...], text: str | None, event: gr.SelectData, state: Any
         ) -> list[Any]:
-            # `rows` is the shown (filtered) tuple: the clicked index maps into it
-            index = event.index[0] if isinstance(event.index, list | tuple) else event.index
-            row = rows[index]
+            # `rows` is the shown (filtered) tuple; the clicked row's own ID decides, the
+            # browser's table may be sorted or older than `rows` (12e, Mac check Б1)
+            row = docview.pick_row(rows, event.index, event.row_value)
+            lists: list[Any] = [gr.update(), gr.update(), gr.update()]
+            if row is None:  # the kept rows are stale: re-read the list, then look again
+                try:
+                    fresh, fresh_shown, table = list_update(text)
+                except DocreaderError as exc:
+                    return [
+                        None, questionview.md_text(str(exc)),
+                        *(gr.update() for _ in select_outputs[2:]),
+                    ]
+                row = docview.pick_row(fresh_shown, event.index, event.row_value)
+                if row is None:
+                    return [
+                        None, "Список обновлён — выберите договор ещё раз.", fresh,
+                        fresh_shown, table, *(gr.update() for _ in select_outputs[5:]),
+                    ]
+                lists = [fresh, fresh_shown, table]
             try:
                 opened = document_open(settings, port, row.document_id, state)
             except DocreaderError as exc:  # the document was removed: re-read the list
@@ -766,8 +1204,8 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             details = opened.details
             md = questionview.md_text
             return [
-                row.document_id, md(docview.review_line(row)),
-                gr.update(), gr.update(), gr.update(), *draw(opened.page), row.document_id, "",
+                (row.document_id, 0, ""), md(docview.review_line(row)),
+                *lists, *draw(opened.page), row.document_id, "",
                 "\n\n".join([md("\n".join(details.lines)), f"Копия: {md(details.copy)}"]),
                 gr.update(label=f"Страницы ({len(details.pages)})"),
                 docview.page_cells(details.pages),
@@ -791,12 +1229,13 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             outputs=[shown_rows, doc_list, review_text],
         )
 
-        def on_page_row(doc: str | None, event: gr.SelectData, state: Any) -> list[Any]:
+        def on_page_row(chosen: Any, event: gr.SelectData, state: Any) -> list[Any]:
             # the document chosen in the list, not the page view's own «Документ» field:
             # the analyst may have typed another document there
-            if not doc:
+            if not chosen:
                 return [*draw(_kept(state, "Выберите договор в списке.")), gr.update(),
                         gr.update()]
+            doc = chosen[0]
             row = event.row_value
             result = page_open_number(settings, port, doc, int(row[0]), state)
             return [*draw(result), doc, ""]
@@ -822,6 +1261,87 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                 return list_update(text)
             except DocreaderError:  # the database went away: the areas already say so
                 return (), (), []
+
+        queue_outputs = [
+            queue_state, queue_counter, queue_note, queue_card, confirm_button, correct_button,
+            absent_button, skip_button, restart_button, queue_editor, queue_value, queue_clause,
+            *area_outputs, document, quote,
+        ]
+
+        def draw_queue(view: QueueView, keep_input: bool) -> list[Any]:
+            md = questionview.md_text
+            counter = f"Осталось: {view.remaining}"
+            if view.skipped:
+                counter += f", пропущено в этом сеансе: {view.skipped}"
+            note = f"⚠ {md(view.error)}" if view.error else md(view.message)
+            lines: list[str] = []
+            if view.head:
+                lines.append(f"**{md(view.head)}**")
+                lines.append(f"статус: {md(view.status)}")
+                if view.reasons:
+                    lines.append(f"причины: {md(view.reasons)}")
+                lines.append(md(view.value))
+                if view.quote:
+                    lines.append(f"цитата: «{md(view.quote)}»")
+                if view.warning:
+                    lines.append(md(view.warning))
+            keep = gr.update()
+            if view.page is not None and view.state.current is not None:
+                link_doc = view.state.current.split("/", 1)[0]
+                quote_range = view.page.state.request.quote if view.page.state else None
+                quote_text = (
+                    f"#{quote_range.start}-{quote_range.end}" if quote_range else ""
+                )
+                page_updates = [*draw(view.page), link_doc, quote_text]
+            else:
+                page_updates = [keep] * (len(area_outputs) + 2)
+            editor_open = keep_input and bool(view.error)
+            return [
+                view.state, counter, note, "\n\n".join(lines),
+                gr.update(visible="confirm" in view.actions),
+                gr.update(visible="correct" in view.actions),
+                gr.update(visible="absent" in view.actions),
+                gr.update(visible="skip" in view.actions),
+                gr.update(visible=view.restart),
+                gr.update(visible=editor_open),
+                keep if editor_open else "", keep if editor_open else "",
+                *page_updates,
+            ]
+
+        def on_queue_load(state: Any) -> list[Any]:
+            return draw_queue(queue_view(settings, port, state), False)
+
+        def on_queue_action(action: str, state: Any) -> list[Any]:
+            if state is None:
+                return on_queue_load(state)
+            return draw_queue(queue_decide(settings, port, state, action, "", ""), False)
+
+        def on_queue_save(state: Any, text: str, clause: str) -> list[Any]:
+            if state is None:
+                return on_queue_load(state)
+            result = queue_decide(settings, port, state, "correct", text, clause)
+            return draw_queue(result, True)
+
+        def on_queue_restart(state: Any) -> list[Any]:
+            return draw_queue(queue_restart(settings, port, state), False)
+
+        for button, action in (
+            (confirm_button, "confirm"), (absent_button, "absent"), (skip_button, "skip"),
+        ):
+            button.click(
+                lambda state, action=action: on_queue_action(action, state),
+                inputs=[queue_state], outputs=queue_outputs,
+            )
+        correct_button.click(
+            lambda: gr.update(visible=True), inputs=None, outputs=[queue_editor]
+        )
+        queue_inputs = [queue_state, queue_value, queue_clause]
+        queue_save.click(on_queue_save, inputs=queue_inputs, outputs=queue_outputs)
+        queue_value.submit(on_queue_save, inputs=queue_inputs, outputs=queue_outputs)
+        queue_clause.submit(on_queue_save, inputs=queue_inputs, outputs=queue_outputs)
+        restart_button.click(on_queue_restart, inputs=[queue_state], outputs=queue_outputs)
+        queue_refresh.click(on_queue_load, inputs=[queue_state], outputs=queue_outputs)
+        app.load(on_queue_load, inputs=[queue_state], outputs=queue_outputs)
 
         app.load(
             refresh, inputs=[filter_box],

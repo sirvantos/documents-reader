@@ -16,6 +16,7 @@ from docreader import (
     catalog,
     clauseview,
     db,
+    decisions,
     evaluation,
     extraction,
     fieldview,
@@ -51,6 +52,7 @@ from docreader.render import (
     NO_SCAN_DOCUMENTS,
     NOTHING_TO_EXTRACT,
     NOTHING_TO_INDEX,
+    parse_duration,
     process_event_json,
     render_answer_json,
     render_answer_text,
@@ -62,6 +64,8 @@ from docreader.render import (
     render_check_summary_json,
     render_check_summary_text,
     render_check_text,
+    render_check_undo_json,
+    render_check_undo_text,
     render_clause_text,
     render_document_text,
     render_eval_blind_pick_json,
@@ -114,6 +118,7 @@ from docreader.render import (
     render_recognize_text,
     render_review_csv,
     render_review_text,
+    render_review_time_text,
     render_route_lines,
     render_routed_json,
     render_search_text,
@@ -208,7 +213,7 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="ID",
         help=(
             "идентификаторы (по умолчанию — договоры без актуальных проверок); "
-            "или подкоманда: summary, queue, load, report"
+            "или подкоманда: summary, queue, load, undo, report"
         ),
     )
     p.add_argument("--all", action="store_true", help="проверить все договоры с извлечением")
@@ -418,6 +423,15 @@ def _add_eval_results_parsers(eval_sub: argparse._SubParsersAction) -> None:
     )
     p.add_argument("file", metavar="ФАЙЛ", help="файл отметок .csv")
     p.add_argument("--label", default="", metavar="МЕТКА", help="метка записи")
+
+    p = eval_sub.add_parser(
+        "review-time", help="время просмотра: экран против страницы очереди (SC-004)"
+    )
+    p.add_argument("--values", type=int, required=True, metavar="N", help="число значений")
+    p.add_argument("--screen", required=True, metavar="ММ:СС", help="время на экране")
+    p.add_argument("--page", required=True, metavar="ММ:СС", help="время на странице очереди")
+    p.add_argument("--label", default="", metavar="МЕТКА", help="метка записи")
+    p.add_argument("--json", action="store_true", help=json_help)
 
     p = eval_sub.add_parser("results", help="таблица результатов")
     p.add_argument("--stage", metavar="ЭТАП", help="только записи этого этапа")
@@ -647,6 +661,13 @@ def _cmd_check(args: argparse.Namespace, settings: Settings, conn: psycopg.Conne
         loaded = load_answers(conn, settings, Path(args.ids[1]))
         print(json.dumps(loaded.to_json(), ensure_ascii=False, indent=2) if args.json
               else render_check_load_text(loaded))
+        return 0
+    if args.ids and args.ids[0] == "undo":
+        if len(args.ids) != 3:
+            raise UserError("check undo: укажите идентификатор документа и поле")
+        doc = format_document_id(parse_document_id(args.ids[1]))
+        undone = decisions.undo(conn, settings, doc, args.ids[2], None)
+        print(render_check_undo_json(undone) if args.json else render_check_undo_text(undone))
         return 0
     if args.all and args.ids:
         raise UserError("Нельзя указать --all вместе с идентификаторами")
@@ -1162,6 +1183,23 @@ def _cmd_eval_highlight(
     return 0
 
 
+def _cmd_eval_review_time(
+    args: argparse.Namespace, settings: Settings, conn: psycopg.Connection
+) -> int:
+    try:
+        screen_seconds = parse_duration(args.screen)
+        page_seconds = parse_duration(args.page)
+    except ValueError as exc:
+        raise UserError(str(exc)) from None
+    record = evaluation.record_review_time(
+        conn, settings, values=args.values, screen_seconds=screen_seconds,
+        page_seconds=page_seconds, label=args.label,
+    )
+    print(json.dumps(record, ensure_ascii=False) if args.json
+          else render_review_time_text(record))
+    return 0
+
+
 def _cmd_eval_results(
     args: argparse.Namespace, settings: Settings, conn: psycopg.Connection
 ) -> int:
@@ -1240,6 +1278,7 @@ _EVAL_HANDLERS: dict[str, _Handler] = {
     "template": _cmd_eval_template,
     "blind": _cmd_eval_blind,
     "highlight": _cmd_eval_highlight,
+    "review-time": _cmd_eval_review_time,
     "results": _cmd_eval_results,
     "show": _cmd_eval_show,
     "compare": _cmd_eval_compare,
