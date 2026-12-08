@@ -2637,6 +2637,12 @@ def render_process_summary(result: pipeline.ProcessResult) -> str:
         if stop is not None:
             where = f", {stop.document_id}" if stop.document_id else ""
             lines.append(f"Остановлено на этапе «{_STAGE_NAMES[stop.stage]}»{where}: {stop.reason}")
+        if result.stop_requested:
+            lines.append(
+                f"Остановлено по запросу на этапе «{_STAGE_NAMES[result.stop_stage]}»"
+                if result.stop_stage is not None
+                else "Остановлено по запросу после приёма"
+            )
     lines += _process_tail(result)
     return "\n".join(lines)
 

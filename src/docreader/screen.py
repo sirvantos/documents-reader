@@ -42,11 +42,14 @@ from docreader import (
     docview,
     fieldview,
     pageview,
+    pipeline,
+    processview,
     questionview,
     registry,
     render,
     routeview,
     routing,
+    screenjob,
     screenview,
     table_answer,
 )
@@ -139,6 +142,12 @@ def launch_local(app: _Launchable, port: int, *, theme: Any = None) -> Any:
 
 def load_page_state(settings: Settings) -> tuple[dict[str, str], bool]:
     """Area texts and whether the question input is active, from one services check."""
+    areas, services_ok = page_state(settings)
+    return areas, services_ok and not processing(settings)
+
+
+def page_state(settings: Settings) -> tuple[dict[str, str], bool]:
+    """Area texts and whether the services let the questions ask (processing aside)."""
     areas = ("questions", "documents", "fields", "queue", "page")
     try:
         conn = db.connect(settings)
@@ -159,7 +168,12 @@ def load_page(settings: Settings) -> dict[str, str]:
 
 
 def questions_available(settings: Settings) -> bool:
-    """Whether the question field and button may be active now (research R-6)."""
+    """Whether the question field and button may be active now (research R-6).
+
+    Closed while the screen processes documents (feature 12g, FR-014, research R-7).
+    """
+    if processing(settings):
+        return False
     try:
         return screenview.questions_ready(screenview.service_statuses(settings))
     except DocreaderError:
@@ -375,6 +389,8 @@ def question_ask(
     `route` is "auto" (the cue rules) or "table"/"text" chosen by hand.
     """
     kept = list(history or [])
+    if processing(settings):  # the language model is busy with the stages (FR-014)
+        return QuestionArea(kept, screenview.PROCESSING_QUESTIONS, ok=False)
     if not question.strip():
         return QuestionArea(kept, _EMPTY_QUESTION, ok=False)
     document_id = (document or "").strip() or None
@@ -948,6 +964,124 @@ def documents_load(settings: Settings) -> tuple[docview.DocListRow, ...]:
         conn.close()
 
 
+_JOBS: dict[tuple[Path, str], screenjob.ProcessJob] = {}
+_JOBS_LOCK = threading.Lock()
+NOTHING_CHOSEN = "Выберите папку или PDF-файлы"
+NO_IDS = "Укажите ID документов, например D-0002"
+
+
+def process_job(settings: Settings) -> screenjob.ProcessJob:
+    """The one processing job of this data set (feature 12g)."""
+    key = (settings.data_dir, settings.database_url)
+    with _JOBS_LOCK:
+        job = _JOBS.get(key)
+        if job is None:
+            job = _JOBS[key] = screenjob.ProcessJob(settings)
+        return job
+
+
+@dataclass(frozen=True)
+class IntakeStep:
+    """The result of a start button: the refusal text ("" when started) and the view."""
+
+    message: str
+    view: processview.JobView
+
+
+@dataclass(frozen=True)
+class IntakeTick:
+    """The result of a timer tick: the view, the version seen, whether the list is stale."""
+
+    view: processview.JobView
+    version: int
+    refresh: bool
+
+
+def _chosen_paths(*groups: Sequence[str] | None) -> list[Path]:
+    seen: dict[str, None] = {}
+    for group in groups:
+        for item in group or ():
+            seen.setdefault(str(item), None)
+    return [Path(item) for item in seen]
+
+
+def _step(job: screenjob.ProcessJob, message: str | None) -> IntakeStep:
+    return IntakeStep(message or "", processview.build_job_view(job.snapshot()))
+
+
+def intake_start(
+    settings: Settings, folder_files: Sequence[str] | None, files: Sequence[str] | None
+) -> IntakeStep:
+    """Take in the chosen folder files and PDFs and process them (FR-001, FR-003)."""
+    job = process_job(settings)
+    paths = _chosen_paths(folder_files, files)
+    if not paths:
+        return _step(job, NOTHING_CHOSEN)
+    return _step(job, job.start(screenjob.upload_request(paths), uploads=paths))
+
+
+def intake_unfinished(settings: Settings) -> IntakeStep:
+    """Process every document with unfinished stages (no intake)."""
+    job = process_job(settings)
+    return _step(job, job.start(pipeline.ProcessRequest()))
+
+
+def parse_ids(text: str) -> tuple[str, ...]:
+    """Document ids split by spaces and/or commas; empties dropped, order kept."""
+    return tuple(part for part in text.replace(",", " ").split() if part)
+
+
+def intake_ids(settings: Settings, text: str) -> IntakeStep:
+    """«Дообработать»: the unfinished stages of the listed ids (FR-004)."""
+    job = process_job(settings)
+    ids = parse_ids(text)
+    if not ids:
+        return _step(job, NO_IDS)
+    return _step(job, job.start(pipeline.ProcessRequest(ids=ids)))
+
+
+def ids_for_document(document_id: str | None) -> str:
+    """The value of the ids field for the document chosen in «Документы»."""
+    return document_id or ""
+
+
+def intake_stop(settings: Settings) -> IntakeStep:
+    """«Остановить»: stop after the current document (FR-006); nothing runs — no change."""
+    job = process_job(settings)
+    job.request_stop()
+    return _step(job, None)
+
+
+def processing(settings: Settings) -> bool:
+    """Whether this data set is being processed from the screen now."""
+    with _JOBS_LOCK:
+        job = _JOBS.get((settings.data_dir, settings.database_url))
+    return job is not None and job.running
+
+
+def tick_questions(tick: IntakeTick, services_ok: bool) -> bool | None:
+    """Whether the question inputs are active after a tick; None — leave them as they are.
+
+    Closed while processing (FR-014); when the processing changes and no longer runs, back
+    to the services check of the page load. The tick never checks the services itself: a
+    model server alive but not answering would hold every tick for its timeout.
+    """
+    if tick.view.running:
+        return False
+    if tick.refresh:
+        return services_ok
+    return None
+
+
+def intake_tick(settings: Settings, version: int) -> IntakeTick:
+    snapshot = process_job(settings).snapshot()
+    return IntakeTick(
+        processview.build_job_view(snapshot),
+        snapshot.stage_version,
+        snapshot.stage_version != version,
+    )
+
+
 def _wait_for_stop() -> None:
     """Block while the screen serves; Ctrl+C raises KeyboardInterrupt."""
     while True:
@@ -1306,6 +1440,38 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                             queue_clause = gr.Textbox(label="Пункт (необязательно)")
                             queue_save = gr.Button("Сохранить", size="sm")
                         restart_button = gr.Button("Начать заново", visible=False)
+
+                    with gr.Tab("Приём", id="intake"):
+                        gr.Markdown("### Приём и обработка")
+                        intake_folder = gr.File(
+                            label="Папка", file_count="directory", type="filepath"
+                        )
+                        intake_files = gr.File(
+                            label="Файлы", file_count="multiple", file_types=[".pdf"],
+                            type="filepath",
+                        )
+                        with gr.Row():
+                            intake_button = gr.Button("Принять и обработать", variant="primary")
+                            unfinished_button = gr.Button("Обработать незаконченные")
+                            stop_button = gr.Button("Остановить", variant="stop")
+                        with gr.Row():
+                            ids_box = gr.Textbox(
+                                label="ID документов", placeholder="D-0002, D-0005", scale=3
+                            )
+                            ids_button = gr.Button("Дообработать", scale=1)
+                        intake_message = gr.Markdown("")
+                        intake_status = gr.Markdown("")
+                        intake_progress = gr.Textbox(
+                            label="Ход обработки", lines=8, interactive=False
+                        )
+                        intake_summary = gr.Textbox(label="Итог", lines=6, interactive=False)
+                        intake_rejected = gr.Textbox(
+                            label="Не приняты", lines=3, interactive=False
+                        )
+                        intake_version = gr.State(0)
+                        # the services check of the page load, for the timer (no probes)
+                        services_state = gr.State(False)
+                        intake_timer = gr.Timer(2.0)
             with gr.Column(scale=1):
                 area("page")
                 with gr.Row():
@@ -1471,9 +1637,6 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             selected, review_text, list_rows, shown_rows, doc_list, *area_outputs, document, quote,
             details_text, pages_box, pages_table,
         ]
-        doc_list.select(
-            on_select, inputs=[shown_rows, filter_box, area_state], outputs=select_outputs
-        )
         filter_box.change(
             on_filter, inputs=[list_rows, filter_box],
             outputs=[shown_rows, doc_list, review_text],
@@ -1505,10 +1668,10 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
         )
 
         def refresh(text: str | None) -> list[Any]:
-            page, available = load_page_state(settings)
-            on = gr.update(interactive=available)
+            page, services_ok = page_state(settings)
+            on = gr.update(interactive=services_ok and not processing(settings))
             rows, shown, table = list_update_safe(text)
-            return [*(page[n] for n in names), on, on, rows, shown, table]
+            return [*(page[n] for n in names), on, on, rows, shown, table, services_ok]
 
         def list_update_safe(text: str | None) -> tuple[Any, Any, Any]:
             try:
@@ -1597,9 +1760,82 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
         queue_refresh.click(on_queue_load, inputs=[queue_state], outputs=queue_outputs)
         app.load(on_queue_load, inputs=[queue_state], outputs=queue_outputs)
 
+        def intake_outputs(view: processview.JobView, message: str = "") -> list[Any]:
+            return [
+                questionview.md_text(message) if message else "",
+                questionview.md_text(view.status),
+                "\n".join(view.progress), view.summary, "\n".join(view.rejected),
+            ]
+
+        intake_shown = [
+            intake_message, intake_status, intake_progress, intake_summary, intake_rejected
+        ]
+
+        def on_intake_start(folder_files: Any, files: Any) -> list[Any]:
+            step = intake_start(settings, folder_files, files)
+            cleared = step.message == ""
+            return [
+                *intake_outputs(step.view, step.message),
+                None if cleared else gr.update(), None if cleared else gr.update(),
+            ]
+
+        def on_intake_unfinished() -> list[Any]:
+            step = intake_unfinished(settings)
+            return [*intake_outputs(step.view, step.message), gr.update(), gr.update()]
+
+        def on_intake_stop() -> list[Any]:
+            return intake_outputs(intake_stop(settings).view)
+
+        def on_intake_tick(version: int, text: str | None, services_ok: bool) -> list[Any]:
+            tick = intake_tick(settings, version)
+            rows: list[Any] = [gr.update(), gr.update(), gr.update()]
+            if tick.refresh:
+                rows = list(list_update_safe(text))
+            active = tick_questions(tick, services_ok)
+            ask: Any = gr.update() if active is None else gr.update(interactive=active)
+            # a refusal stays until the processing changes (a stage ends, it stops or ends):
+            # then it no longer says what the page shows
+            message: Any = "" if tick.refresh else gr.update()
+            return [message, *intake_outputs(tick.view)[1:], tick.version, *rows, ask, ask]
+
+        intake_clear = [intake_folder, intake_files]
+        intake_button.click(
+            on_intake_start, inputs=intake_clear, outputs=[*intake_shown, *intake_clear]
+        )
+        unfinished_button.click(
+            on_intake_unfinished, inputs=None, outputs=[*intake_shown, *intake_clear]
+        )
+        def on_intake_ids(text: str) -> list[Any]:
+            step = intake_ids(settings, text)
+            return [*intake_outputs(step.view, step.message), gr.update(), gr.update()]
+
+        ids_button.click(
+            on_intake_ids, inputs=[ids_box], outputs=[*intake_shown, *intake_clear]
+        )
+
+        def on_ids_prefill(chosen: tuple[str, int, str] | None) -> str:
+            return ids_for_document(chosen[0] if chosen else None)
+
+        doc_list.select(
+            on_select, inputs=[shown_rows, filter_box, area_state], outputs=select_outputs
+        ).then(on_ids_prefill, inputs=[selected], outputs=[ids_box])
+        stop_button.click(on_intake_stop, inputs=None, outputs=intake_shown)
+        intake_timer.tick(
+            on_intake_tick, inputs=[intake_version, filter_box, services_state],
+            outputs=[
+                *intake_shown, intake_version, list_rows, shown_rows, doc_list,
+                *ask_inputs_ui,
+            ],
+            # cheap and read-only: the ticks of several tabs must not queue behind each other
+            concurrency_limit=None, show_progress="hidden",
+        )
+
         app.load(
             refresh, inputs=[filter_box],
-            outputs=[*(texts[n] for n in names), *ask_inputs_ui, list_rows, shown_rows, doc_list],
+            outputs=[
+                *(texts[n] for n in names), *ask_inputs_ui, list_rows, shown_rows, doc_list,
+                services_state,
+            ],
         )
 
     launch_local(app, port, theme=_theme(gr))
@@ -1608,9 +1844,13 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
     if open_browser:
         webbrowser.open(url)
     try:
-        _wait_for_stop()
-    except KeyboardInterrupt:
-        pass
+        try:
+            _wait_for_stop()
+        except KeyboardInterrupt:
+            # a running processing stops after its document; a second Ctrl+C ends at once
+            with _JOBS_LOCK:
+                jobs = list(_JOBS.values())
+            screenjob.stop_on_exit(jobs, lambda line: print(line, flush=True))
     finally:
         app.close(verbose=False)  # its own «Closing server…» line is not in the contract
         clear_temp_dir(settings, port)

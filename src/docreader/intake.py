@@ -70,6 +70,8 @@ class _Context:
     settings: Settings
     run_id: int
     note: str | None
+    # the screen (12g): its copies are deleted after intake, so the source names the file
+    source_prefix: str | None = None
     results: list[dict] = field(default_factory=list)
 
 
@@ -359,7 +361,9 @@ def _process_file(ctx: _Context, item: _Input) -> dict:
         run_id=ctx.run_id,
         sha256=sha256,
         original_name=path.name,
-        source_path=str(path),
+        source_path=(
+            str(path) if ctx.source_prefix is None else f"{ctx.source_prefix}{path.name}"
+        ),
         copy_path=copy.relative_to(ctx.settings.data_dir).as_posix(),
         size_bytes=size,
         note=ctx.note,
@@ -416,13 +420,16 @@ def run_intake(
     *,
     note: str | None = None,
     label: str | None = None,
+    source_prefix: str | None = None,
 ) -> IntakeOutcome:
     # A missing path or a path inside a service folder fails before a run is created.
     inputs = collect_inputs(paths, service_dirs(settings))
 
     run_settings = {"command": "add", **settings.settings_for_run()}
     run_id = runs.start_run(conn, stages.RunStage.INTAKE, run_settings, label)
-    ctx = _Context(conn=conn, settings=settings, run_id=run_id, note=note)
+    ctx = _Context(
+        conn=conn, settings=settings, run_id=run_id, note=note, source_prefix=source_prefix
+    )
     started_at = _now_iso()
     started = time.monotonic()
 

@@ -123,6 +123,11 @@ def service_statuses(settings: Settings) -> list[ServiceStatus]:
 _OK = (ServiceState.READY, ServiceState.DISABLED)
 
 
+PROCESSING_QUESTIONS = (
+    "Идёт обработка — вопросы будут доступны после её окончания или остановки"
+)
+
+
 def questions_ready(statuses: list[ServiceStatus]) -> bool:
     """The window may ask when the language model answers (feature 12f, research R-8).
 
