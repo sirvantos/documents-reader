@@ -103,8 +103,8 @@
 `build_table_view`, `cell_target`); выделение `route_line`, `table_head`,
 `table_cell_text`, `excluded_line` в `render.py`; `screen.field_link`; обработчики окна
 (выбор маршрута, кнопка другого маршрута, таблица ответа, переходы, «устарел»), выделение
-выбора договора из `on_select`, `id` вкладок; документация.
-Механические (Haiku): тексты `SCREEN_NOTES` и колонки таблицы ответа.
+выбора договора из `on_select`; документация.
+Механические (Haiku): `id` вкладок левой колонки.
 
 ## Project Structure
 
@@ -137,10 +137,12 @@ src/docreader/
                      #   id вкладок, field_link, open_document (из on_select)
 
 tests/
-├── unit/test_manual_route.py          # manual_route, manual_refusal, route_line
+├── unit/test_manual_route.py          # manual_route
+├── unit/test_routing_render.py        # (есть) + route_line
+├── unit/test_render_table_parts.py    # table_head, table_cell_text, excluded_line; вывод ask-table прежний
 ├── unit/test_routeview.py             # пометки, build_table_view против render_table_text, cell_target
 ├── unit/test_screenview.py            # questions_ready по службам
-├── integration/test_asking.py         # ask_routed: таблица/текст/вручную, совпадение с ask --auto
+├── integration/test_asking.py         # ask_routed: таблица/текст/вручную, совпадение с ask --auto; manual_refusal
 ├── integration/test_ask_auto_cli.py   # (есть) держит текст, --json и коды ask --auto при переносе
 ├── integration/test_table_fingerprint.py
 └── integration/test_screen_route.py   # обработчики окна, переходы, field_link, «устарел»

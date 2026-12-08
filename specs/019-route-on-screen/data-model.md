@@ -46,8 +46,8 @@
 ## Данные для показа (`routeview.py`, без Gradio)
 
 **`RouteLineView`**: `line` — строка маршрута, как первая строка `render_route_lines`;
-`notes` — тексты `SCREEN_NOTES` по кодам; `other_route` — `table`/`text` для кнопки
-«Выполнить по …».
+`notes` — тексты `SCREEN_NOTES` по кодам; `warnings` — предупреждения записи
+(`SCREEN_COUNTING`); `other_route` — `table`/`text` для кнопки «Выполнить по …».
 
 **`TableView`**:
 
@@ -61,7 +61,7 @@
 | `rows` | `tuple[TableRowView, ...]` — все строки |
 | `shown` | сколько строк показывать сразу (`[table] list_rows`) |
 | `excluded` | «Не учтено (J): …» или `None` |
-| `reason` | «Причина: …» при отказе, уточнении, неподдержанном вопросе, ошибке |
+| `reason` | «Причина: …» при отказе, уточнении, неподдержанном вопросе, недопустимом запросе модели, ошибке |
 | `refused_note` | «Поиск по тексту не подставляется» при отказе, иначе `None` |
 | `provenance` | «Получено: …», как у `ask-table` |
 | `stale` | пометка R-6 или `None` |
