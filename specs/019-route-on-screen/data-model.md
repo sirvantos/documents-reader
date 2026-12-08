@@ -67,8 +67,10 @@
 | `stale` | пометка R-6 или `None` |
 
 **`TableRowView`**: `document_id`, `number`, `customer`, `contractor`, `without_vat`,
-`with_vat`, `end_date`, `clause`, `unreviewed: bool`, `removed: bool` (договора больше нет
-в реестре). Тексты ячеек — `render.table_cell_text` (те же слова, что в командной строке).
+`with_vat`, `end_date`, `clause`, `removed: bool` (договора больше нет в реестре).
+Пометки «непроверенное» на экране нет: ответ по таблице считает только проверенные
+значения (FR-014). `question_views` отдаёт пары `(RouteLineView, AnswerView | TableView)`
+в порядке истории (analyze U4). Тексты ячеек — `render.table_cell_text` (те же слова, что в командной строке).
 
 **`COLUMN_FIELDS`**: колонка таблицы ответа → поле каталога (`None` у ID и «пункт»);
 `cell_target(row_value, column) -> (document_id, field | None)`.
