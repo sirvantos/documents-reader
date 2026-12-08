@@ -28,6 +28,7 @@ from docreader.errors import DocreaderError
 
 BUSY_HERE = "Обработка уже идёт — дождитесь её окончания или остановите"
 UPLOAD_NOTE = "загружен с экрана"
+UPLOAD_SOURCE = "загружен с экрана: "  # + the file name; the temp copy is gone after intake
 STOPPING_ON_EXIT = (
     "Обработка останавливается после текущего документа — подождите; "
     "повторный Ctrl+C — выйти сразу"
@@ -86,7 +87,9 @@ def delete_uploads(paths: Sequence[Path]) -> None:
 
 def upload_request(uploads: Sequence[Path]) -> pipeline.ProcessRequest:
     """The request for files chosen in the browser: their copies, with the intake note."""
-    return pipeline.ProcessRequest(paths=tuple(uploads), note=UPLOAD_NOTE)
+    return pipeline.ProcessRequest(
+        paths=tuple(uploads), note=UPLOAD_NOTE, source_prefix=UPLOAD_SOURCE
+    )
 
 
 def rejected_from_report(report_path: str) -> tuple[tuple[str, str], ...]:

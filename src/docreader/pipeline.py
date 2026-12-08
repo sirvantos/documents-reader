@@ -55,6 +55,7 @@ class ProcessRequest:
     ids: tuple[str, ...] = ()
     label: str | None = None
     note: str | None = None  # the intake note of the documents taken in (12g: from the screen)
+    source_prefix: str | None = None  # 12g: the source is «<prefix><file name>», not a path
 
 
 @dataclass(frozen=True)
@@ -549,7 +550,8 @@ def _process(
     from_intake: tuple[str, ...] = ()
     if request.paths:
         taken = intake.run_intake(
-            conn, settings, list(request.paths), note=request.note, label=request.label
+            conn, settings, list(request.paths), note=request.note, label=request.label,
+            source_prefix=request.source_prefix,
         )
         intake_event = intake_done(taken.report, str(taken.report_path))
         from_intake = intake_ids(taken.report)

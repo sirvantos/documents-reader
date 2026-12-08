@@ -217,3 +217,27 @@ def test_a_command_is_refused_while_the_screen_processes(  # type: ignore[no-unt
         gate.set()
         assert job.join(120)
     assert job.snapshot().state is JobState.FINISHED
+
+
+def test_source_of_an_upload_names_the_file_not_the_temp_copy(  # type: ignore[no-untyped-def]
+    cli, db, tmp_path, use_engine, use_model, use_embedder
+) -> None:
+    """The temp copy is deleted after intake: the registry must not point at it."""
+    folder = make_folder(tmp_path, scans=0, digital=2)
+    install_fakes(use_engine, use_model, use_embedder, documents=2)
+
+    snap = run_job(upload(folder))
+
+    assert snap.state is JobState.FINISHED, snap.message
+    rows = db.execute("SELECT original_name, source_path FROM document ORDER BY seq").fetchall()
+    assert rows and all(source == f"загружен с экрана: {name}" for name, source in rows)
+    shown = cli("show", "D-0001").stdout
+    assert f"Источник: загружен с экрана: {rows[0][0]}" in shown
+    assert "screen/tmp" not in shown
+
+
+def test_source_of_the_command_is_still_the_path(cli, db, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    folder = make_folder(tmp_path, scans=0, digital=2)
+    assert cli("add", folder).exit_code == 0
+    sources = [s for (s,) in db.execute("SELECT source_path FROM document")]
+    assert sources and all(s.startswith(str(folder)) for s in sources)
