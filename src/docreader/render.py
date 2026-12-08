@@ -2313,7 +2313,7 @@ _TABLE_REASON_WORD = {
 _CORRECTED_FLAG = "human_corrected"
 
 
-def _table_cell(cell: tq.Cell, shown: str | None) -> str:
+def table_cell_text(cell: tq.Cell, shown: str | None) -> str:
     if cell.state is CellState.EFFECTIVE and shown is not None:
         if _CORRECTED_FLAG in cell.flags:
             return f"{shown} (исправлено аналитиком)"
@@ -2324,20 +2324,33 @@ def _table_cell(cell: tq.Cell, shown: str | None) -> str:
     return f"—, {word}"
 
 
+def table_row_clause(item: tq.ResultRow, query: tq.TableQuery) -> str | None:
+    """The clause of the condition field (for `party` the first of customer/contractor)."""
+    fields = ("customer_name_short", "contractor_name_short") if query.field == "party" else (
+        query.field,)
+    return next((item.row.cells[f].clause_id for f in fields if item.row.cells[f].clause_id), None)
+
+
+def table_provenance_line(answer: TableAnswer) -> str:
+    p = answer.provenance
+    return (
+        f"Получено: код {p.code_version}; модель {p.llm_model}, подсказка {p.prompt_version}; "
+        f"правила {p.checks_version}; сегодня {answer.today.isoformat()}"
+    )
+
+
 def _table_row_line(item: tq.ResultRow, query: tq.TableQuery) -> str:
     cells = item.row.cells
 
     def amount(field: str) -> str:
         cell = cells[field]
-        return _table_cell(cell, None if cell.value is None else tq.format_amount(cell.value))
+        return table_cell_text(cell, None if cell.value is None else tq.format_amount(cell.value))
 
     def plain(field: str) -> str:
         cell = cells[field]
-        return _table_cell(cell, cell.value)
+        return table_cell_text(cell, cell.value)
 
-    fields = ("customer_name_short", "contractor_name_short") if query.field == "party" else (
-        query.field,)
-    clause = next((cells[f].clause_id for f in fields if cells[f].clause_id), None)
+    clause = table_row_clause(item, query)
     parts = [
         item.row.document_id,
         f"№ {plain('contract_number')}",
@@ -2354,7 +2367,7 @@ def _table_row_line(item: tq.ResultRow, query: tq.TableQuery) -> str:
     return "  " + "   ".join(parts)
 
 
-def _excluded_line(result: tq.Result) -> str | None:
+def excluded_line(result: tq.Result) -> str | None:
     """«Не учтено (J): <reason> <n> — <ids>; …» in the order of the states, or None."""
     parts = []
     for state, word in _TABLE_REASON_WORD.items():
@@ -2367,7 +2380,7 @@ def _excluded_line(result: tq.Result) -> str | None:
     return f"Не учтено ({total}): " + "; ".join(parts)
 
 
-def _table_head(answer: TableAnswer) -> str:
+def table_head(answer: TableAnswer) -> str:
     seconds = f"{answer.seconds:.1f}".replace(".", ",")
     tail = f"повторов {int(answer.retried)}; {seconds} с"
     result = answer.result
@@ -2384,7 +2397,7 @@ def _table_head(answer: TableAnswer) -> str:
 
 def render_table_text(answer: TableAnswer, list_rows: int) -> str:
     """Text of `docreader ask-table` (contracts/cli.md «Текстовый вывод»)."""
-    lines = [_table_head(answer)]
+    lines = [table_head(answer)]
     result = answer.result
     if answer.outcome.value == "answered" and result is not None:
         query = result.query
@@ -2402,7 +2415,7 @@ def render_table_text(answer: TableAnswer, list_rows: int) -> str:
             lines += [_table_row_line(item, query) for item in result.rows[:list_rows]]
             if result.count > list_rows:
                 lines.append(f"  … ещё {result.count - list_rows} — полный список: --json")
-        excluded = _excluded_line(result)
+        excluded = excluded_line(result)
         if excluded is not None:
             lines += ["", excluded]
     else:
@@ -2410,12 +2423,7 @@ def render_table_text(answer: TableAnswer, list_rows: int) -> str:
             lines += ["", f"Причина: {answer.reason}"]
         if answer.outcome.value == "refused":
             lines.append("Поиск по тексту не подставляется (docreader ask)")
-    p = answer.provenance
-    lines += [
-        "",
-        f"Получено: код {p.code_version}; модель {p.llm_model}, подсказка {p.prompt_version}; "
-        f"правила {p.checks_version}; сегодня {answer.today.isoformat()}",
-    ]
+    lines += ["", table_provenance_line(answer)]
     return "\n".join(lines) + "\n"
 
 
@@ -2467,14 +2475,21 @@ def _route_basis(decision: RouteDecision) -> str:
         return f"по договору {decision.document_id} {source}"
     if decision.method == "default":
         return "по умолчанию"
+    if decision.method == "manual":
+        return "выбран вручную"
     label = decision.label()
     return f"по признакам ({label})" if label else "по признакам"
 
 
+def route_line(decision: RouteDecision) -> str:
+    """The first line of the route output: the route, its basis and the cue version."""
+    return (f"Маршрут: {_ROUTE_WORD[decision.route]} — {_route_basis(decision)}; "
+            f"признаки {decision.version}")
+
+
 def render_route_lines(decision: RouteDecision, notes: list[str]) -> list[str]:
     """The route line, then one «! …» line per note; no word of the question."""
-    lines = [f"Маршрут: {_ROUTE_WORD[decision.route]} — {_route_basis(decision)}; "
-             f"признаки {decision.version}"]
+    lines = [route_line(decision)]
     for code in notes:
         if code == "second_part":
             other = "docreader ask" if decision.route == "table" else "docreader ask-table"

@@ -12,6 +12,7 @@ import psycopg
 
 from docreader import (
     answer,
+    asking,
     blind,
     catalog,
     clauseview,
@@ -126,7 +127,6 @@ from docreader.render import (
     render_table_json,
     render_table_text,
     render_verify_text,
-    route_notes,
 )
 from docreader.table_answer import TableOutcome
 
@@ -822,9 +822,7 @@ def _cmd_passage(args: argparse.Namespace, settings: Settings, conn: psycopg.Con
 
 
 def _check_passages(args: argparse.Namespace, settings: Settings) -> None:
-    limit = settings.search.rerank_candidates
-    if args.passages is not None and not 1 <= args.passages <= limit:
-        raise UserError(f"--passages: целое от 1 до {limit}")
+    asking.check_passages(settings, args.passages)
 
 
 def _text_exit(result: answer.Answer) -> int:
@@ -875,31 +873,21 @@ def _cmd_ask(args: argparse.Namespace, settings: Settings, conn: psycopg.Connect
 
 
 def _cmd_ask_auto(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
-    """`ask --auto`: the route by cue words, then the output of that route (feature 11)."""
-    if not args.question.strip():
-        raise UserError("Пустой вопрос — введите вопрос о договорах")
-    _check_passages(args, settings)
-    decision = routing.choose_route(args.question, args.document)
-    table_result: table_answer.TableAnswer | None = None
-    text_result: answer.Answer | None = None
-    if decision.route == "table":
-        table_result = table_answer.ask_table(
-            conn, settings, args.question, include_unreviewed=args.include_unreviewed
-        )
-    else:
-        text_result = answer.ask(
-            conn,
-            settings,
-            args.question,
-            document_id=decision.document_id,
-            passages=args.passages,
-        )
-    notes = route_notes(
-        decision,
+    """`ask --auto`: the route by cue words, then the output of that route (feature 11).
+
+    The route and the answer come from `asking.ask_routed`, the order the screen uses too
+    (feature 12f, research R-1).
+    """
+    routed = asking.ask_routed(
+        conn,
+        settings,
+        args.question,
+        args.document,
         passages=args.passages,
         include_unreviewed=args.include_unreviewed,
-        table_outcome=table_result.outcome.value if table_result else None,
     )
+    decision, notes = routed.decision, routed.notes
+    table_result, text_result = routed.table, routed.text
     if table_result is not None:
         if args.json:
             print(render_routed_json(decision, notes, table_result.to_json()))

@@ -34,6 +34,7 @@ import psycopg
 
 from docreader import (
     answer,
+    asking,
     catalog,
     check_queue,
     db,
@@ -44,6 +45,7 @@ from docreader import (
     questionview,
     registry,
     render,
+    routeview,
     routing,
     screenview,
     table_answer,
@@ -315,7 +317,11 @@ _MODEL_LOCK = threading.Lock()
 
 @dataclass(frozen=True, eq=False)
 class QuestionEntry:
-    """One asked question with its answer and the text sums the answer was built on.
+    """One asked question with its route, answer and what the answer was built on.
+
+    Exactly one of `answer` (text route) and `table` (table route) is set. `shas` are the
+    text sums of the shown documents (text route); `fingerprint` is the digest of the
+    table's rows (table route, research R-6).
 
     `eq=False`: an entry is compared and hashed by identity. Gradio hashes `gr.State`
     after every event (`utils.deep_hash`); the generated hash of a frozen dataclass would
@@ -324,8 +330,12 @@ class QuestionEntry:
 
     question: str
     document_id: str | None
-    answer: answer.Answer
+    route: routing.RouteDecision
+    notes: list[str]
+    answer: answer.Answer | None
+    table: table_answer.TableAnswer | None
     shas: dict[str, str]
+    fingerprint: str | None
     warnings: list[str]
 
 
@@ -348,44 +358,115 @@ def _text_sums(conn: Any, document_ids: list[str]) -> dict[str, str]:
     return {row[0]: row[1] for row in rows}
 
 
+_ROUTE_CHOICES = {"авто": "auto", "таблица": "table", "текст": "text"}
+_EMPTY_QUESTION = "Пустой вопрос — введите вопрос о договорах"
+STALE = (
+    "Ответ получен по прежним данным (значения, решения или проверки изменились) — "
+    "выполните вопрос заново"
+)
+
+
 def question_ask(
-    settings: Settings, question: str, document: str | None, history: list[QuestionEntry] | None
+    settings: Settings, question: str, document: str | None, route: str,
+    history: list[QuestionEntry] | None,
 ) -> QuestionArea:
-    """«Спросить»: the answer of `ask`, put first in the history; an error keeps it as it was."""
+    """«Спросить»: the routed answer of `ask_routed`, put first; an error keeps the history.
+
+    `route` is "auto" (the cue rules) or "table"/"text" chosen by hand.
+    """
+    kept = list(history or [])
+    if not question.strip():
+        return QuestionArea(kept, _EMPTY_QUESTION, ok=False)
     document_id = (document or "").strip() or None
+    refusal = asking.manual_refusal(route, document_id)
+    if refusal is not None:
+        return QuestionArea(kept, refusal, ok=False)
+    manual = None if route == "auto" else route
     try:
         conn = db.connect(settings)
         try:
             with _MODEL_LOCK:
-                result = answer.ask(conn, settings, question, document_id=document_id)
-            shas = _text_sums(conn, sorted({p.document_id for p in result.shown}))
+                routed = asking.ask_routed(
+                    conn, settings, question, document_id, route=manual
+                )
+            shas: dict[str, str] = {}
+            fingerprint: str | None = None
+            if routed.text is not None:
+                shas = _text_sums(conn, sorted({p.document_id for p in routed.text.shown}))
+                status = render.answer_head(routed.text)
+            elif routed.table is not None:
+                fingerprint = asking.table_fingerprint(conn, settings)
+                status = render.table_head(routed.table)
+            else:  # ask_routed always sets one of the two
+                raise AssertionError("routed answer without text or table")
         finally:
             conn.close()
     except DocreaderError as exc:
-        return QuestionArea(list(history or []), str(exc), ok=False)
-    warnings = [render.COUNTING_WARNING] if routing.counting_cue(question) is not None else []
-    entry = QuestionEntry(question, document_id, result, shas, warnings)
-    return QuestionArea([entry, *(history or [])], render.answer_head(result), ok=True)
+        return QuestionArea(kept, str(exc), ok=False)
+    warnings = (
+        [routeview.SCREEN_COUNTING]
+        if manual == "text" and routing.counting_cue(question) is not None
+        else []
+    )
+    entry = QuestionEntry(
+        question, document_id, routed.decision, routed.notes, routed.text, routed.table,
+        shas, fingerprint, warnings,
+    )
+    return QuestionArea([entry, *kept], status, ok=True)
+
+
+def question_rerun(
+    settings: Settings, entry: QuestionEntry, history: list[QuestionEntry] | None
+) -> QuestionArea:
+    """The button of the other route: the same question and «Договор» by the other route.
+
+    Goes through `question_ask`, so the refusal of a table answer with a filled «Договор»
+    (FR-013) applies; the old entries stay the same objects.
+    """
+    other = "text" if entry.route.route == "table" else "table"
+    return question_ask(settings, entry.question, entry.document_id or "", other, history)
 
 
 def question_views(
     settings: Settings, history: list[QuestionEntry] | None
-) -> list[questionview.AnswerView]:
-    """The views of the history; the text sums are compared with the current ones (R-7)."""
+) -> list[tuple[routeview.RouteLineView, questionview.AnswerView | routeview.TableView]]:
+    """The route line and body of each entry; text sums and the table digest are compared
+    with the current ones (R-7, R-6)."""
     if not history:
         return []
     documents = sorted({d for e in history for d in e.shas})
+    has_table = any(e.table is not None for e in history)
+    fingerprint: str | None = None
+    registry_ids: set[str] = set()
     conn = db.connect(settings)
     try:
         current = _text_sums(conn, documents)
+        if has_table:
+            fingerprint = asking.table_fingerprint(conn, settings)
+            registry_ids = {row[0] for row in conn.execute("SELECT id FROM document")}
     finally:
         conn.close()
-    return [
-        questionview.mark_entry(
-            questionview.build_answer_view(e.answer, e.shas, e.warnings), e.shas, current
-        )
-        for e in history
-    ]
+    views: list[tuple[routeview.RouteLineView, questionview.AnswerView | routeview.TableView]]
+    views = []
+    for e in history:
+        route_view = routeview.build_route_view(e.route, e.notes, e.warnings)
+        body: questionview.AnswerView | routeview.TableView
+        if e.table is not None:
+            result = e.table.result
+            ids = {item.row.document_id for item in result.rows} if result is not None else set()
+            body = routeview.build_table_view(
+                e.table, settings.table.list_rows,
+                removed=frozenset(ids - registry_ids),
+                stale=STALE if fingerprint != e.fingerprint else None,
+            )
+        elif e.answer is not None:
+            body = questionview.mark_entry(
+                questionview.build_answer_view(e.answer, e.shas), e.shas, current
+            )
+        else:  # an entry holds one of the two
+            raise AssertionError("entry without text or table answer")
+        views.append((route_view, body))
+    return views
 
 
 def link_fields(link: questionview.Link) -> tuple[str, str]:
@@ -434,24 +515,79 @@ def document_open(
     seq = parse_document_id(document_id)
     conn = db.connect(settings)
     try:
-        view: fieldview.FieldsView | DocreaderError
-        try:
-            view = fieldview.load_fields(conn, seq)
-        except DocreaderError as exc:
-            if registry.find_document(conn, seq) is None:
-                raise
-            view = exc
-        statuses = fieldview.load_statuses(conn, settings, document_id)
+        table = _fields_table(conn, settings, seq, document_id)
         shown = registry.show_document(conn, settings, seq)
         row = registry.find_document(conn, seq)
     finally:
         conn.close()
-    table = docview.build_fields_table(document_id, view, statuses)
     assert row is not None  # show_document raised for an unknown document
     details = docview.build_details(shown, pageview.copy_state(settings, row))
     return DocumentArea(
         table, page_show(settings, port, document_id, "", None, state), details
     )
+
+
+def _fields_table(
+    conn: Any, settings: Settings, seq: int, document_id: str
+) -> docview.FieldsTable:
+    """The 12d field table of one document (raises for an unknown document)."""
+    view: fieldview.FieldsView | DocreaderError
+    try:
+        view = fieldview.load_fields(conn, seq)
+    except DocreaderError as exc:
+        if registry.find_document(conn, seq) is None:
+            raise
+        view = exc
+    statuses = fieldview.load_statuses(conn, settings, document_id)
+    return docview.build_fields_table(document_id, view, statuses)
+
+
+def field_link(settings: Settings, document_id: str, field: str) -> questionview.Link | None:
+    """The «Открыть» link of one field's row in the field table, or None without a quote."""
+    seq = parse_document_id(document_id)
+    conn = db.connect(settings)
+    try:
+        table = _fields_table(conn, settings, seq, document_id)
+    finally:
+        conn.close()
+    for group in table.groups:
+        for row in group.rows:
+            if row.field == field:
+                return row.link
+    return None
+
+
+@dataclass(frozen=True)
+class CellOpen:
+    """What a click on a cell of a table answer opens (feature 12f, research R-5)."""
+
+    kind: str  # document | page | removed | none
+    document_id: str | None
+    area: DocumentArea | None
+    page: PageArea | None
+    note: str
+
+
+def answer_cell_open(
+    settings: Settings, port: int, row_value: Sequence[object] | None, column: str,
+    state: PageAreaState | None,
+) -> CellOpen:
+    """The rule of a click in a table answer: the value's page, the contract, or nothing."""
+    target = routeview.cell_target(row_value, column)
+    if target is None:
+        return CellOpen("none", None, None, None, "")
+    doc, field = target
+    conn = db.connect(settings)
+    try:
+        known = registry.find_document(conn, parse_document_id(doc)) is not None
+    finally:
+        conn.close()
+    if not known:
+        return CellOpen("removed", doc, None, None, f"Договор {doc} удалён из реестра")
+    link = field_link(settings, doc, field) if field is not None else None
+    if link is not None:
+        return CellOpen("page", doc, None, page_open_link(settings, port, link, state), "")
+    return CellOpen("document", doc, document_open(settings, port, doc, state), None, "")
 
 
 # --- decisions in the field table (feature 12e; contracts/review.md §2) ---
@@ -621,6 +757,8 @@ def _value_line(system: dict[str, Any]) -> str:
             f" (как в тексте: «{render.one_line(system['value'] or '')}»)"
         )
     if system["result"] == "rejected":
+        if not system["value"]:  # the model proposed nothing (the words of the queue page)
+            return "Значения нет ни у модели, ни у правил."
         return f"Предложение модели (не подтверждено): {system['value']}"
     return "Значение системы: не найдено"
 
@@ -860,7 +998,38 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                 gr.update(visible=result.next_part), gr.update(visible=result.next_place),
             ]
 
-        def draw_answer(view: questionview.AnswerView) -> None:
+        def draw_answer(
+            entry: QuestionEntry, route_view: routeview.RouteLineView,
+            view: questionview.AnswerView | routeview.TableView,
+        ) -> None:
+            draw_answer_body(entry, route_view, view)
+            other_label = (
+                "Выполнить по тексту" if entry.route.route == "table"
+                else "Выполнить по таблице"
+            )
+            rerun_button = gr.Button(other_label, size="sm")
+
+            def on_rerun_busy() -> str:
+                return "Ответ формируется…"
+
+            def on_rerun(
+                entries: list[QuestionEntry], entry: QuestionEntry = entry
+            ) -> tuple[list[QuestionEntry], str, Any, Any]:
+                result = question_rerun(settings, entry, entries)
+                on = gr.update(interactive=True)
+                return result.history, questionview.md_text(result.status), on, on
+
+            rerun_button.click(
+                on_rerun_busy, inputs=None, outputs=[ask_status], queue=False
+            ).then(
+                on_rerun, inputs=[history], outputs=[history, ask_status, *ask_inputs_ui],
+                concurrency_limit=1, concurrency_id="model",
+            )
+
+        def draw_answer_body(
+            entry: QuestionEntry, route_view: routeview.RouteLineView,
+            view: questionview.AnswerView | routeview.TableView,
+        ) -> None:
             md = questionview.md_text
             link_outputs = [*area_outputs, document, quote]
 
@@ -874,12 +1043,18 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                     on_open, inputs=[area_state], outputs=link_outputs
                 )
 
-            gr.Markdown(f"**Вопрос:** {md(view.question)}")
+            gr.Markdown(f"**Вопрос:** {md(entry.question)}")
+            gr.Markdown(md(route_view.line))
+            for note in route_view.notes:
+                gr.Markdown(f"! {md(note)}")
+            for warning in route_view.warnings:
+                gr.Markdown(f"! {md(warning)}")
+            if isinstance(view, routeview.TableView):
+                draw_table_answer(view)
+                return
             for mark in view.marks:
                 gr.Markdown(f"*{md(mark)}*")
             gr.Markdown(f"**{md(view.head)}**")
-            for warning in view.warnings:
-                gr.Markdown(f"! {md(warning)}")
             for claim in view.confirmed:
                 gr.Markdown(
                     f"{claim.number}\\. {md(claim.text)}\n\n«{md(claim.quote)}»\n\n"
@@ -901,6 +1076,64 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                     )
                     if passage.link is not None:
                         open_button(passage.link)
+            with gr.Accordion("Получено", open=False):
+                gr.Markdown(md(view.provenance))
+
+        def answer_table(cells: list[list[str]]) -> None:
+            """A list of a table answer: a click opens the contract or the value's page."""
+            frame = gr.Dataframe(
+                value=cells, headers=list(routeview.COLUMNS),
+                interactive=False, show_label=False,
+            )
+
+            def on_cell(state: Any, event: gr.SelectData) -> list[Any]:
+                index = event.index
+                col = index[1] if isinstance(index, list | tuple) and len(index) > 1 else -1
+                column = routeview.COLUMNS[col] if 0 <= col < len(routeview.COLUMNS) else ""
+                keep = [gr.update() for _ in select_outputs]
+                try:
+                    got = answer_cell_open(settings, port, event.row_value, column, state)
+                    if got.kind == "document" and got.document_id is not None:
+                        review = ""
+                        for item in documents_load(settings):
+                            if item.document_id == got.document_id:
+                                review = questionview.md_text(docview.review_line(item))
+                        return [
+                            *open_document(got.document_id, review, state),
+                            gr.update(), gr.Tabs(selected="documents"),
+                        ]
+                    if got.kind == "page" and got.page is not None:
+                        keep[5:11] = draw(got.page)
+                        return [*keep, gr.update(), gr.update()]
+                    if got.kind == "removed":
+                        return [*keep, questionview.md_text(got.note), gr.update()]
+                except DocreaderError as exc:  # the contract went away meanwhile
+                    return [*keep, questionview.md_text(str(exc)), gr.update()]
+                return [*keep, gr.update(), gr.update()]
+
+            on_cell.__annotations__["event"] = gr.SelectData
+            frame.select(
+                on_cell, inputs=[area_state],
+                outputs=[*select_outputs, ask_status, left_tabs],
+            )
+
+        def draw_table_answer(view: routeview.TableView) -> None:
+            md = questionview.md_text
+            if view.stale:
+                gr.Markdown(f"*{md(view.stale)}*")
+            gr.Markdown(f"**{md(view.head)}**")
+            for text in (view.condition, view.matched, view.other, view.heading):
+                if text:
+                    gr.Markdown(md(text))
+            if view.rows:
+                cells = [list(row.cells()) for row in view.rows]
+                answer_table(cells[: view.shown])
+                if len(cells) > view.shown:
+                    with gr.Accordion(f"Все договоры ({len(cells)})", open=False):
+                        answer_table(cells)
+            for text in (view.excluded, view.reason, view.refused_note):
+                if text:
+                    gr.Markdown(md(text))
             with gr.Accordion("Получено", open=False):
                 gr.Markdown(md(view.provenance))
 
@@ -986,11 +1219,14 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
 
         with gr.Row():
             with gr.Column(scale=1):
-                with gr.Tabs():
-                    with gr.Tab("Вопросы"):
+                with gr.Tabs() as left_tabs:
+                    with gr.Tab("Вопросы", id="questions"):
                         area("questions")
                         question_box = gr.Textbox(label="Вопрос", lines=2)
                         question_doc = gr.Textbox(label="Договор", placeholder="D-0001")
+                        route_radio = gr.Radio(
+                            list(_ROUTE_CHOICES), value="авто", label="Маршрут"
+                        )
                         ask_button = gr.Button("Спросить", variant="primary")
                         ask_status = gr.Markdown("")
                         history = gr.State([])
@@ -1002,10 +1238,13 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                             except DocreaderError as exc:
                                 gr.Markdown(questionview.md_text(str(exc)))
                                 return
-                            for view in views:
-                                draw_answer(view)
+                            for entry, (route_view, view) in zip(entries, views, strict=True):
+                                # one frame per answer: an answer without a list must not
+                                # read as the head of the next one's (Mac check of 12f)
+                                with gr.Column(variant="panel"):
+                                    draw_answer(entry, route_view, view)
 
-                    with gr.Tab("Документы"):
+                    with gr.Tab("Документы", id="documents"):
                         area("documents")
                         area("fields")
                         refresh_button = gr.Button("Обновить", size="sm")
@@ -1042,7 +1281,7 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                                 return
                             draw_table(opened.fields)
 
-                    with gr.Tab("Очередь"):
+                    with gr.Tab("Очередь", id="queue"):
                         area("queue")
                         queue_refresh = gr.Button("Обновить", size="sm")
                         queue_state = gr.State(None)
@@ -1092,17 +1331,21 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             return draw(page_next_part(settings, port, state))
 
         def on_ask(
-            text: str, doc: str, entries: list[QuestionEntry]
-        ) -> tuple[list[QuestionEntry], str, Any, Any]:
+            text: str, doc: str, choice: str, entries: list[QuestionEntry]
+        ) -> tuple[list[QuestionEntry], str, Any, Any, Any]:
             # the answer or the reason, and the input on again in the same step (spec 2.2):
             # a separate step after this one did not turn it on in the browser (quickstart
             # Б3, 2026-12-01); a server still down gives its reason on the next question,
             # only a page load without the services leaves the input off
-            result = question_ask(settings, text, doc, entries)
+            result = question_ask(
+                settings, text, doc, _ROUTE_CHOICES.get(choice, "auto"), entries
+            )
             on = gr.update(interactive=True)
-            return result.history, questionview.md_text(result.status), on, on
+            # the choice goes back to «авто» only after an answer (refusal and errors keep it)
+            radio = gr.update(value="авто") if result.ok else gr.update()
+            return result.history, questionview.md_text(result.status), on, on, radio
 
-        ask_inputs = [question_box, question_doc, history]
+        ask_inputs = [question_box, question_doc, route_radio, history]
         ask_inputs_ui = [question_box, ask_button]
 
         def on_busy() -> tuple[Any, Any, str]:
@@ -1113,7 +1356,8 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             trigger(
                 on_busy, inputs=None, outputs=[*ask_inputs_ui, ask_status], queue=False
             ).then(
-                on_ask, inputs=ask_inputs, outputs=[history, ask_status, *ask_inputs_ui],
+                on_ask, inputs=ask_inputs,
+                outputs=[history, ask_status, *ask_inputs_ui, route_radio],
                 concurrency_limit=1, concurrency_id="model",
             )
 
@@ -1168,6 +1412,22 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             note = not_found_text(text) if rows and not shown else ""
             return shown, docview.table_cells(shown), note
 
+        def open_document(
+            document_id: str, review: str, state: Any, lists: list[Any] | None = None
+        ) -> list[Any]:
+            """The outputs of selecting a document: the 12d selection (raises DocreaderError)."""
+            opened = document_open(settings, port, document_id, state)
+            details = opened.details
+            md = questionview.md_text
+            return [
+                (document_id, 0, ""), review,
+                *(lists if lists is not None else [gr.update() for _ in range(3)]),
+                *draw(opened.page), document_id, "",
+                "\n\n".join([md("\n".join(details.lines)), f"Копия: {md(details.copy)}"]),
+                gr.update(label=f"Страницы ({len(details.pages)})"),
+                docview.page_cells(details.pages),
+            ]
+
         def on_select(
             rows: tuple[docview.DocListRow, ...], text: str | None, event: gr.SelectData, state: Any
         ) -> list[Any]:
@@ -1191,7 +1451,10 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                     ]
                 lists = [fresh, fresh_shown, table]
             try:
-                opened = document_open(settings, port, row.document_id, state)
+                return open_document(
+                    row.document_id, questionview.md_text(docview.review_line(row)),
+                    state, lists,
+                )
             except DocreaderError as exc:  # the document was removed: re-read the list
                 try:
                     fresh, fresh_shown, table = list_update(text)
@@ -1201,15 +1464,6 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                     None, questionview.md_text(str(exc)), fresh, fresh_shown, table,
                     *(gr.update() for _ in select_outputs[5:]),
                 ]
-            details = opened.details
-            md = questionview.md_text
-            return [
-                (row.document_id, 0, ""), md(docview.review_line(row)),
-                *lists, *draw(opened.page), row.document_id, "",
-                "\n\n".join([md("\n".join(details.lines)), f"Копия: {md(details.copy)}"]),
-                gr.update(label=f"Страницы ({len(details.pages)})"),
-                docview.page_cells(details.pages),
-            ]
 
         # `from __future__ import annotations` leaves the hint a string Gradio cannot resolve
         on_select.__annotations__["event"] = gr.SelectData

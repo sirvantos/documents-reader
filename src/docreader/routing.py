@@ -75,7 +75,7 @@ class RouteDecision:
     """The route of one question (data-model.md)."""
 
     route: str  # table | text
-    method: str  # cues | document | default
+    method: str  # cues | document | default | manual (chosen on the screen, feature 12f)
     group: str | None
     document_id: str | None
     document_source: str | None  # question | parameter
@@ -198,3 +198,21 @@ def choose_route(question: str, document: str | None = None) -> RouteDecision:
                              False)
     method = "cues" if group is not None else "default"
     return RouteDecision(route, method, group, None, None, second, counting, len(ids) > 1)
+
+
+def manual_route(route: str, question: str, document: str | None) -> RouteDecision:
+    """The route the analyst chose on the screen (feature 12f, research R-2).
+
+    No cue decides anything: the decision only records the route, the contract of the
+    «Договор» field (text route only, as `ask --document`) and the counting cue of the
+    question, which the screen uses for its warning. `choose_route` never gives `manual`.
+    """
+    if route not in ("table", "text"):
+        raise ValueError(f"unknown route: {route!r}")
+    doc = None
+    if route == "text" and document is not None and document.strip():
+        doc = format_document_id(parse_document_id(document.strip()))
+    return RouteDecision(
+        route, "manual", None, doc, "parameter" if doc else None, False,
+        counting_cue(question), False,
+    )

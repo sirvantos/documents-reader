@@ -338,8 +338,10 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   line still may be). The «Вопросы» tab answers questions as `ask` does (feature 12c) and needs
   the three model servers (language model, search model, reranker; Mac only); on this server
   the questions are unavailable (`DOCREADER_FORBID_MODELS`, the field and button are inactive).
-  Its answers are contract text, so with real contracts the page is never sent or screenshotted
-  to the agent (the address line still may be). The «Документы» tab (feature 12d) shows file
+  Since feature 12f the tab answers as `ask --auto` (route line, choice «авто / таблица / текст»):
+  table questions need the language model, text questions the three servers. Its answers (table
+  values and text) are contract data, so with real contracts the page is never sent or
+  screenshotted to the agent (the address line still may be). The «Документы» tab (feature 12d) shows file
   names, field values and quotes of contracts, so with real contracts the page is never sent or
   screenshotted to the agent (the address line still may be). Since feature 12e the screen writes
   analyst decisions (buttons in the field table and the «Очередь» tab, through `decisions.py`, the

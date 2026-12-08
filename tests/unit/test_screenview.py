@@ -128,7 +128,9 @@ def test_search_model_down(tmp_path, use_model, use_embedder, use_reranker) -> N
     assert s["embedding"].state == "unavailable"
     assert "запустите" in s["embedding"].message
     assert s["llm"].state == "ready" and s["reranker"].state == "ready"
-    assert not questions_ready(list(s.values()))
+    # feature 12f (research R-8, plan «Отступления» 3): the table route needs only the
+    # language model, so the window stays open; text questions report the service
+    assert questions_ready(list(s.values()))
 
 
 def test_language_model_down(tmp_path, use_model, use_embedder, use_reranker) -> None:
@@ -235,3 +237,55 @@ def test_questions_area_is_ready_with_the_hint() -> None:  # feature 12c
         "Введите вопрос о договорах. Договор — необязательно: номер вида D-0001,"
         " пусто — все договоры."
     )
+
+
+# --- feature 12f: the window needs the services of the chosen route (T008) ------------
+
+
+def _questions_message(statuses: list[ServiceStatus]) -> tuple[str, str]:
+    from docreader.screenview import build_screen_view
+
+    area = next(a for a in build_screen_view(3, statuses).areas if a.area == "questions")
+    return area.state, area.message
+
+
+def _status(service: str, state: str, message: str = "") -> ServiceStatus:
+    from docreader.screenview import ServiceState
+
+    return ServiceStatus(service, ServiceState(state), message)
+
+
+def test_ready_by_the_language_model_only() -> None:
+    llm_down = [_status("llm", "unavailable", "нет ответа"), _status("embedding", "ready"),
+                _status("reranker", "ready")]
+    assert not questions_ready(llm_down)
+    state, message = _questions_message(llm_down)
+    assert state == "services_missing"
+    assert message == "Вопросы недоступны: языковая модель — нет ответа"
+
+
+@pytest.mark.parametrize("down", ["embedding", "reranker"])
+def test_text_services_missing_keeps_the_window(down: str) -> None:
+    statuses = [_status("llm", "ready"),
+                _status("embedding", "unavailable" if down == "embedding" else "ready",
+                        "запустите сервер"),
+                _status("reranker", "unavailable" if down == "reranker" else "ready",
+                        "запустите сервер")]
+    assert questions_ready(statuses)
+    state, message = _questions_message(statuses)
+    assert state == "ready"
+    assert message == f"Ответы по тексту недоступны: {SERVICE_NAMES[down]} — запустите сервер"
+
+
+def test_both_text_services_missing() -> None:
+    statuses = [_status("llm", "ready"), _status("embedding", "unavailable", "a"),
+                _status("reranker", "unavailable", "b")]
+    assert _questions_message(statuses) == (
+        "ready", "Ответы по тексту недоступны: модель поиска — a; реранкер — b")
+
+
+def test_disabled_reranker_is_not_reported() -> None:
+    statuses = [_status("llm", "ready"), _status("embedding", "ready"),
+                _status("reranker", "disabled", "выключен")]
+    state, message = _questions_message(statuses)
+    assert state == "ready" and "недоступны" not in message
