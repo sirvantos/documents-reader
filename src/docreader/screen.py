@@ -953,28 +953,35 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             for group in table.groups:
                 gr.Markdown(f"#### {md(group.title)}")
                 for row in group.rows:
-                    lines = [f"**{md(row.label)}**: {md(row.value)}", f"статус: {md(row.status)}"]
-                    if row.reasons:
-                        lines.append(f"причины: {md(row.reasons)}")
-                    if row.decision:
-                        lines.append(md(row.decision))
-                    if row.quote:
-                        lines.append(f"цитата: «{md(row.quote)}»")
-                    if row.where:
-                        lines.append(f"где: {md(row.where)}")
-                    gr.Markdown("\n\n".join(lines))
-                    if row.link is not None:
-                        field_link = row.link
+                    # one framed block per field: its buttons stand inside the frame, not
+                    # next to the name of the following field (12e, Mac check Б1)
+                    with gr.Column(variant="panel"):
+                        lines = [
+                            f"**{md(row.label)}**: {md(row.value)}", f"статус: {md(row.status)}"
+                        ]
+                        if row.reasons:
+                            lines.append(f"причины: {md(row.reasons)}")
+                        if row.decision:
+                            lines.append(md(row.decision))
+                        if row.quote:
+                            lines.append(f"цитата: «{md(row.quote)}»")
+                        if row.where:
+                            lines.append(f"где: {md(row.where)}")
+                        gr.Markdown("\n\n".join(lines))
+                        if row.link is not None:
+                            field_link = row.link
 
-                        def on_open(state: Any, link: questionview.Link = field_link) -> list[Any]:
-                            result = page_open_link(settings, port, link, state)
-                            doc_text, quote_text = link_fields(link)
-                            return [*draw(result), doc_text, quote_text]
+                            def on_open(
+                                state: Any, link: questionview.Link = field_link
+                            ) -> list[Any]:
+                                result = page_open_link(settings, port, link, state)
+                                doc_text, quote_text = link_fields(link)
+                                return [*draw(result), doc_text, quote_text]
 
-                        gr.Button(f"Открыть: {field_link.label}", size="sm").click(
-                            on_open, inputs=[area_state], outputs=link_outputs
-                        )
-                    draw_decisions(row)
+                            gr.Button(f"Открыть: {field_link.label}", size="sm").click(
+                                on_open, inputs=[area_state], outputs=link_outputs
+                            )
+                        draw_decisions(row)
 
         with gr.Row():
             with gr.Column(scale=1):
