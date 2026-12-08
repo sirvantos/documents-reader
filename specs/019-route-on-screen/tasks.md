@@ -127,7 +127,7 @@ description: "Task list for feature 12f (branch 019): the route and the table an
 
 - [X] T016 [P] [sonnet] Docs: `README.md` — the question window answers by the table too: route line, route choice «авто / таблица / текст», «Выполнить по …», clicks in the list; `CLAUDE.md` «Commands» — the `ui` paragraph: the «Вопросы» tab answers as `ask --auto` (12f), needs the language model for table questions and the three servers for text questions; with real contracts the page is never sent or screenshotted to the agent (the address line still may be); `docs/tech-context.md` — «Карта фич» row 12f done (plan of feature 12f) and the «Экран для аналитика» row: 12f — routes through `asking.ask_routed`, the same as `ask --auto`
 - [X] T017 [opus] Quickstart А1–А2 on this server (throwaway data dir, `docreader_demo`, `DOCREADER_FORBID_MODELS=1`, `scripts/demo_review.py`; `/config` and handler calls without a browser), fix what fails test-first; record «Итоги А» in `specs/019-route-on-screen/quickstart.md`; `scripts/check.sh` and `docker compose run --rm tests` pass
-- [ ] T018 [analyst] Quickstart Б1–Б3 on the Mac (Б1–Б2 with `dm`, not `drb`); the agent records the answers in `quickstart.md` «Итоги Б» and in `docs/tech-context.md`
+- [X] T018 [analyst] Quickstart Б1–Б3 on the Mac (Б1–Б2 with `dm`, not `drb`); the agent records the answers in `quickstart.md` «Итоги Б» and in `docs/tech-context.md`
 
 ---
 

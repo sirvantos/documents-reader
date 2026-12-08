@@ -757,6 +757,8 @@ def _value_line(system: dict[str, Any]) -> str:
             f" (как в тексте: «{render.one_line(system['value'] or '')}»)"
         )
     if system["result"] == "rejected":
+        if not system["value"]:  # the model proposed nothing (the words of the queue page)
+            return "Значения нет ни у модели, ни у правил."
         return f"Предложение модели (не подтверждено): {system['value']}"
     return "Значение системы: не найдено"
 
@@ -1237,7 +1239,10 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                                 gr.Markdown(questionview.md_text(str(exc)))
                                 return
                             for entry, (route_view, view) in zip(entries, views, strict=True):
-                                draw_answer(entry, route_view, view)
+                                # one frame per answer: an answer without a list must not
+                                # read as the head of the next one's (Mac check of 12f)
+                                with gr.Column(variant="panel"):
+                                    draw_answer(entry, route_view, view)
 
                     with gr.Tab("Документы", id="documents"):
                         area("documents")

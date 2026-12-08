@@ -255,6 +255,25 @@ def test_rejected_card_shows_the_proposal_unconfirmed(cli, settings, docs, db) -
     assert "confirm" not in view.actions
 
 
+def test_rejected_card_without_a_proposal_says_so(cli, settings, docs, db) -> None:  # type: ignore[no-untyped-def]
+    # found in the Mac check of feature 12f (2026-12-08): «Предложение модели (не
+    # подтверждено): None» when the model proposed nothing
+    doc = docs["check-clean"]
+    db.execute(
+        "UPDATE field_value SET result = 'rejected', value_text = NULL, value_normalized = NULL,"
+        " quote = NULL, quote_start = NULL, quote_end = NULL, clause_key = NULL, page = NULL,"
+        " pages = NULL, reason = 'нет ответа', proposed_value = NULL"
+        " WHERE document_id = %s AND field = 'contract_number'", (doc,),
+    )
+    assert cli("check", doc, "--again").exit_code == 0
+    key = f"{doc}/contract_number"
+    view = screen.queue_view(settings, PORT, None)
+    while view.state.current != key:
+        view = screen.queue_decide(settings, PORT, view.state, "skip", "", "")
+    assert view.value == "Значения нет ни у модели, ни у правил."
+    assert "None" not in view.value
+
+
 def test_decide_moves_on(settings, docs, db) -> None:  # type: ignore[no-untyped-def]
     view = screen.queue_view(settings, PORT, None)
     first, total = view.state.current, view.remaining
