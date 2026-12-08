@@ -345,3 +345,47 @@ def test_ids_field_follows_the_chosen_document() -> None:
     """The field is prefilled with the document chosen in «Документы» (contract)."""
     assert screen.ids_for_document("D-0003") == "D-0003"
     assert screen.ids_for_document(None) == ""
+
+
+# --- found on the Mac (T018): the timer must not wait on the services ------------------
+# A model server alive but not answering held each tick for its timeout, and the page
+# stopped updating. The timer decides the question inputs from the page-load check.
+
+
+def test_the_timer_never_asks_the_services(settings, plain, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    def no_probe(settings):  # type: ignore[no-untyped-def]
+        raise AssertionError("the timer must not check the services")
+
+    screen.intake_start(settings, as_folder_input(upload(plain)), None)
+    monkeypatch.setattr(screenview, "service_statuses", no_probe)
+    wait_end(settings)
+
+    tick = screen.intake_tick(settings, 0)
+    assert tick.refresh and not tick.view.running
+    assert screen.tick_questions(tick, services_ok=True) is True
+    assert screen.tick_questions(tick, services_ok=False) is False
+
+
+def test_tick_questions_while_running_and_unchanged() -> None:
+    from docreader.processview import JobView
+
+    running = screen.IntakeTick(JobView("Идёт обработка", (), "", (), True), 1, False)
+    idle = screen.IntakeTick(JobView("Обработка закончена", (), "", (), False), 3, False)
+    assert screen.tick_questions(running, services_ok=True) is False
+    assert screen.tick_questions(idle, services_ok=True) is None  # nothing changed
+
+
+def test_page_load_keeps_the_services_apart_from_processing(  # type: ignore[no-untyped-def]
+    settings, plain, held, monkeypatch
+) -> None:
+    inside, gate = held
+    monkeypatch.setattr(screenview, "service_statuses", lambda settings: [])
+    screen.intake_start(settings, as_folder_input(upload(plain)), None)
+    assert inside.wait(WAIT)
+
+    _areas, services_ok = screen.page_state(settings)
+
+    assert services_ok is True  # the services answer; only the processing closes questions
+    assert screen.load_page_state(settings)[1] is False
+    gate.set()
+    wait_end(settings)

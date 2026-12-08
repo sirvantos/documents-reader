@@ -142,6 +142,12 @@ def launch_local(app: _Launchable, port: int, *, theme: Any = None) -> Any:
 
 def load_page_state(settings: Settings) -> tuple[dict[str, str], bool]:
     """Area texts and whether the question input is active, from one services check."""
+    areas, services_ok = page_state(settings)
+    return areas, services_ok and not processing(settings)
+
+
+def page_state(settings: Settings) -> tuple[dict[str, str], bool]:
+    """Area texts and whether the services let the questions ask (processing aside)."""
     areas = ("questions", "documents", "fields", "queue", "page")
     try:
         conn = db.connect(settings)
@@ -153,8 +159,7 @@ def load_page_state(settings: Settings) -> tuple[dict[str, str], bool]:
     except DocreaderError as exc:  # the database went away after the start
         return {area: str(exc) for area in areas}, False
     view = screenview.build_screen_view(count, statuses)
-    ready = screenview.questions_ready(statuses) and not processing(settings)
-    return {a.area: a.message for a in view.areas}, ready
+    return {a.area: a.message for a in view.areas}, screenview.questions_ready(statuses)
 
 
 def load_page(settings: Settings) -> dict[str, str]:
@@ -1054,6 +1059,20 @@ def processing(settings: Settings) -> bool:
     return job is not None and job.running
 
 
+def tick_questions(tick: IntakeTick, services_ok: bool) -> bool | None:
+    """Whether the question inputs are active after a tick; None — leave them as they are.
+
+    Closed while processing (FR-014); when the processing changes and no longer runs, back
+    to the services check of the page load. The tick never checks the services itself: a
+    model server alive but not answering would hold every tick for its timeout.
+    """
+    if tick.view.running:
+        return False
+    if tick.refresh:
+        return services_ok
+    return None
+
+
 def intake_tick(settings: Settings, version: int) -> IntakeTick:
     snapshot = process_job(settings).snapshot()
     return IntakeTick(
@@ -1450,6 +1469,8 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
                             label="Не приняты", lines=3, interactive=False
                         )
                         intake_version = gr.State(0)
+                        # the services check of the page load, for the timer (no probes)
+                        services_state = gr.State(False)
                         intake_timer = gr.Timer(2.0)
             with gr.Column(scale=1):
                 area("page")
@@ -1647,10 +1668,10 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
         )
 
         def refresh(text: str | None) -> list[Any]:
-            page, available = load_page_state(settings)
-            on = gr.update(interactive=available)
+            page, services_ok = page_state(settings)
+            on = gr.update(interactive=services_ok and not processing(settings))
             rows, shown, table = list_update_safe(text)
-            return [*(page[n] for n in names), on, on, rows, shown, table]
+            return [*(page[n] for n in names), on, on, rows, shown, table, services_ok]
 
         def list_update_safe(text: str | None) -> tuple[Any, Any, Any]:
             try:
@@ -1765,20 +1786,17 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
         def on_intake_stop() -> list[Any]:
             return intake_outputs(intake_stop(settings).view)
 
-        def on_intake_tick(version: int, text: str | None) -> list[Any]:
+        def on_intake_tick(version: int, text: str | None, services_ok: bool) -> list[Any]:
             tick = intake_tick(settings, version)
             rows: list[Any] = [gr.update(), gr.update(), gr.update()]
             if tick.refresh:
                 rows = list(list_update_safe(text))
-            # questions closed while processing (FR-014); the services are checked again
-            # only when the job has ended, not on every tick
-            ask: Any = gr.update()
-            if tick.view.running:
-                ask = gr.update(interactive=False)
-            elif tick.refresh:
-                ask = gr.update(interactive=questions_available(settings))
-            # the message line stays: a refusal must not vanish on the next tick
-            return [*intake_outputs(tick.view)[1:], tick.version, *rows, ask, ask]
+            active = tick_questions(tick, services_ok)
+            ask: Any = gr.update() if active is None else gr.update(interactive=active)
+            # a refusal stays until the processing changes (a stage ends, it stops or ends):
+            # then it no longer says what the page shows
+            message: Any = "" if tick.refresh else gr.update()
+            return [message, *intake_outputs(tick.view)[1:], tick.version, *rows, ask, ask]
 
         intake_clear = [intake_folder, intake_files]
         intake_button.click(
@@ -1803,16 +1821,21 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
         ).then(on_ids_prefill, inputs=[selected], outputs=[ids_box])
         stop_button.click(on_intake_stop, inputs=None, outputs=intake_shown)
         intake_timer.tick(
-            on_intake_tick, inputs=[intake_version, filter_box],
+            on_intake_tick, inputs=[intake_version, filter_box, services_state],
             outputs=[
-                *intake_shown[1:], intake_version, list_rows, shown_rows, doc_list,
+                *intake_shown, intake_version, list_rows, shown_rows, doc_list,
                 *ask_inputs_ui,
             ],
+            # cheap and read-only: the ticks of several tabs must not queue behind each other
+            concurrency_limit=None, show_progress="hidden",
         )
 
         app.load(
             refresh, inputs=[filter_box],
-            outputs=[*(texts[n] for n in names), *ask_inputs_ui, list_rows, shown_rows, doc_list],
+            outputs=[
+                *(texts[n] for n in names), *ask_inputs_ui, list_rows, shown_rows, doc_list,
+                services_state,
+            ],
         )
 
     launch_local(app, port, theme=_theme(gr))
