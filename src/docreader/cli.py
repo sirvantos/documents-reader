@@ -142,6 +142,27 @@ class _Parser(argparse.ArgumentParser):
         raise SystemExit(1)
 
 
+def _add_ids(parser: argparse.ArgumentParser, help_text: str) -> None:
+    """The positional list of document ids shared by the stage commands."""
+    parser.add_argument("ids", nargs="*", metavar="ID", help=help_text)
+
+
+def _add_json(parser: argparse.ArgumentParser, help_text: str = "вывод в формате JSON") -> None:
+    """The `--json` flag."""
+    parser.add_argument("--json", action="store_true", help=help_text)
+
+
+def _print_json(data: object, *, indent: int | None = 2) -> None:
+    """Print `data` as JSON with Russian text kept readable."""
+    print(json.dumps(data, ensure_ascii=False, indent=indent))
+
+
+def _reject_all_with_ids(args: argparse.Namespace) -> None:
+    """`--all` and explicit ids exclude each other."""
+    if args.all and args.ids:
+        raise UserError("Нельзя указать --all вместе с идентификаторами")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="docreader",
@@ -158,97 +179,79 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("paths", nargs="+", metavar="путь", help="файл или папка (рекурсивно)")
     p.add_argument("--note", metavar="ТЕКСТ", help="заметка для каждого добавленного документа")
     p.add_argument("--label", metavar="МЕТКА", help="метка запуска")
-    p.add_argument("--json", action="store_true", help="вывести отчёт в формате JSON")
+    _add_json(p, "вывести отчёт в формате JSON")
 
-    p = sub.add_parser("list", help="показать все документы")  # noqa: DR201 — до обзора (фича 15)
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    p = sub.add_parser("list", help="показать все документы")
+    _add_json(p)
 
     p = sub.add_parser("show", help="показать сведения о документе")
     p.add_argument("id", metavar="ID", help="идентификатор документа, например D-0001")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("remove", help="удалить документ")
     p.add_argument("id", metavar="ID", help="идентификатор документа")
     p.add_argument("--yes", action="store_true", help="не спрашивать подтверждения")
 
     p = sub.add_parser("verify", help="проверить целостность копий (SHA-256)")
-    p.add_argument("ids", nargs="*", metavar="ID", help="идентификаторы (по умолчанию все)")
+    _add_ids(p, "идентификаторы (по умолчанию все)")
 
     p = sub.add_parser("reclassify", help="пересчитать вид страниц по текущим порогам")
-    p.add_argument("ids", nargs="*", metavar="ID", help="идентификаторы (по умолчанию все)")
+    _add_ids(p, "идентификаторы (по умолчанию все)")
     p.add_argument("--label", metavar="МЕТКА", help="метка запуска")
 
     p = sub.add_parser("page-kinds-check", help="сверить виды страниц с ручной разметкой")
     p.add_argument("labels", metavar="labels.csv", help="CSV-файл с разметкой")
 
     p = sub.add_parser("read", help="прочитать текст документов")
-    p.add_argument(
-        "ids", nargs="*", metavar="ID", help="идентификаторы (по умолчанию — непрочитанные)"
-    )
+    _add_ids(p, "идентификаторы (по умолчанию — непрочитанные)")
     p.add_argument("--all", action="store_true", help="перечитать все документы реестра")
     p.add_argument("--label", metavar="МЕТКА", help="метка запуска")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("parse", help="разобрать структуру документов")
-    p.add_argument(
-        "ids", nargs="*", metavar="ID", help="идентификаторы (по умолчанию — неразобранные)"  # noqa: DR201 — до обзора (фича 15)
-    )
+    _add_ids(p, "идентификаторы (по умолчанию — неразобранные)")
     p.add_argument("--all", action="store_true", help="разобрать все прочитанные документы")
     p.add_argument("--label", metavar="МЕТКА", help="метка запуска")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("extract", help="извлечь поля договоров")
-    p.add_argument(
-        "ids",
-        nargs="*",
-        metavar="ID",
-        help="идентификаторы (по умолчанию — договоры с незаполненными полями)",
-    )
+    _add_ids(p, "идентификаторы (по умолчанию — договоры с незаполненными полями)")
     p.add_argument("--all", action="store_true", help="извлечь из всех доступных договоров")
     p.add_argument("--label", metavar="МЕТКА", help="метка запуска")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("check", help="проверить поля договоров правилами и выставить статусы")
-    p.add_argument(
-        "ids",
-        nargs="*",
-        metavar="ID",
-        help=(
-            "идентификаторы (по умолчанию — договоры без актуальных проверок); "
-            "или подкоманда: summary, queue, load, undo, report"
-        ),
+    _add_ids(
+        p,
+        "идентификаторы (по умолчанию — договоры без актуальных проверок); "
+        "или подкоманда: summary, queue, load, undo, report",
     )
     p.add_argument("--all", action="store_true", help="проверить все договоры с извлечением")
     p.add_argument("--again", action="store_true", help="пересчитать и актуальные проверки")
     p.add_argument("--label", metavar="МЕТКА", help="для report: метка записи")
     p.add_argument("--out", metavar="ПАПКА", help="для queue: папка внутри папки данных")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("index", help="нарезать договоры на отрывки и построить индексы")
-    p.add_argument(
-        "ids",
-        nargs="*",
-        metavar="ID",
-        help="идентификаторы (по умолчанию — договоры без актуальных индексов)",
-    )
+    _add_ids(p, "идентификаторы (по умолчанию — договоры без актуальных индексов)")
     p.add_argument("--all", action="store_true", help="перестроить индексы всех договоров")
     p.add_argument("--label", metavar="МЕТКА", help="метка запуска")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("passage", help="показать один отрывок")
     p.add_argument("id", metavar="ID", help="идентификатор пункта, например D-0001/5.2")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("ui", help="запустить веб-экран на этой машине")
     p.add_argument("--port", type=int, metavar="N", help="порт экрана (по умолчанию [screen] port)")
     p.add_argument("--open", action="store_true", help="открыть экран в браузере")
 
     p = sub.add_parser("search", help="найти отрывки по словам и по смыслу")
-    p.add_argument("query", metavar="ЗАПРОС", help="слова для поиска")  # noqa: DR201 — до обзора (фича 15)
+    p.add_argument("query", metavar="ЗАПРОС", help="слова для поиска")
     p.add_argument("--no-rerank", action="store_true", help="без реранкера на этот запуск")
     p.add_argument("--results", type=int, metavar="N", help="сколько отрывков показать")
     p.add_argument("--document", metavar="ID", help="искать только в этом договоре (D-0015)")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("ask", help="ответить на вопрос по текстам договоров с проверкой цитат")
     p.add_argument("question", metavar="ВОПРОС", help="вопрос о договорах")
@@ -262,7 +265,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="только с --auto: для маршрута «таблица»",
     )
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("ask-table", help="ответить на вопрос по таблице действующих значений полей")
     p.add_argument("question", metavar="ВОПРОС", help="вопрос о договорах")
@@ -271,43 +274,38 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="учитывать и значения «требует просмотра» с найденным значением",
     )
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("recognize", help="распознать страницы-сканы")
-    p.add_argument(
-        "ids",
-        nargs="*",
-        metavar="ID",
-        help="идентификаторы (по умолчанию — документы, где нужно распознавание)",
-    )
+    _add_ids(p, "идентификаторы (по умолчанию — документы, где нужно распознавание)")
     p.add_argument("--all", action="store_true", help="распознать все документы реестра")
     p.add_argument(
         "--force", action="store_true", help="распознать заново и страницы с готовым результатом"
     )
     p.add_argument("--pages", metavar="N[-M]", help="страница или диапазон страниц документа")
     p.add_argument("--label", metavar="МЕТКА", help="метка запуска")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("text", help="показать прочитанный текст документа")
     p.add_argument("id", metavar="ID", help="идентификатор документа, например D-0001")
     p.add_argument("--page", type=int, metavar="N", help="строки одной страницы")
     p.add_argument("--find", metavar="ФРАЗА", help="найти фразу в тексте")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("outline", help="показать оглавление разобранного документа")
     p.add_argument("id", metavar="ID", help="идентификатор документа, например D-0001")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("fields", help="показать поля договора")
     p.add_argument("id", metavar="ID", help="идентификатор документа, например D-0001")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("clause", help="показать пункт с подпунктами")
     p.add_argument(
         "id", metavar="ИДЕНТИФИКАТОР", help="идентификатор пункта, например D-0001/5.2"
     )
     p.add_argument("--own", action="store_true", help="только собственный текст пункта")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("read-report", help="отчёт о чтении документов")
     p.add_argument(
@@ -321,7 +319,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "путь — только внутри неё)"
         ),
     )
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("recognize-report", help="отчёт о распознавании сканов")
     p.add_argument(
@@ -338,13 +336,13 @@ def _build_parser() -> argparse.ArgumentParser:
             "путь — только внутри неё)"
         ),
     )
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("recognize-eval", help="замер качества распознавания")
     p.add_argument("folder", metavar="ПАПКА", help="папка проверенных текстов в папке данных")
     p.add_argument("--label", metavar="МЕТКА", help="метка замера")
     p.add_argument("--diff", action="store_true", help="напечатать список расхождений с текстом")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
 
     p = sub.add_parser("process", help="принять файлы и провести документы через все этапы")
     p.add_argument(
@@ -355,7 +353,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "с невыполненными этапами",
     )
     p.add_argument("--label", metavar="МЕТКА", help="метка всех запусков этапов")
-    p.add_argument("--json", action="store_true", help="ход работы и итог строками JSON")
+    _add_json(p, "ход работы и итог строками JSON")
 
     p = sub.add_parser("eval", help="эталон, сравнение с ним и таблица результатов")
     eval_sub = p.add_subparsers(dest="eval_command", parser_class=_Parser, metavar="КОМАНДА")
@@ -368,11 +366,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--yes", action="store_true", help="заменить значения, которые файл убирает из эталона"
     )
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
     p = eval_sub.add_parser("review", help="страница проверки шести полей прототипа")
-    p.add_argument("ids", nargs="*", metavar="ID", help="документы (по умолчанию все с полями)")
+    _add_ids(p, "документы (по умолчанию все с полями)")
     p.add_argument("--out", metavar="ПАПКА", help="папка сборки внутри папки данных")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
     p = eval_sub.add_parser("fields", help="сравнить поля с эталоном и записать результат")
     p.add_argument("--label", default="", metavar="МЕТКА", help="метка записи")
     p.add_argument(
@@ -384,11 +382,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--fields", choices=("prototype", "queue1", "all"),
         help="набор полей (по умолчанию все размеченные)",
     )
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
     p = eval_sub.add_parser("search", help="замер поиска на вопросах: две записи")
     p.add_argument("--label", default="", metavar="МЕТКА", help="метка записей")
     p.add_argument("--from", dest="from_file", metavar="ФАЙЛ", help="результаты из файла .json")
-    p.add_argument("--json", action="store_true", help="вывод в формате JSON")
+    _add_json(p)
     _add_eval_results_parsers(eval_sub)
 
     return parser
@@ -404,20 +402,20 @@ def _add_eval_results_parsers(eval_sub: argparse._SubParsersAction) -> None:
     )
     p.add_argument("--documents", nargs="+", metavar="ID", help="документы (по умолчанию все)")
     p.add_argument("--out", metavar="ФАЙЛ", help="файл внутри папки данных, которого ещё нет")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
 
     p = eval_sub.add_parser("blind", help="слепой контроль эталона")
     blind_sub = p.add_subparsers(dest="blind_command", parser_class=_Parser, metavar="КОМАНДА")
     p = blind_sub.add_parser("pick", help="выбрать документы слепой разметки и записать шаблон")
     p.add_argument("--again", action="store_true", help="выбрать заново")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
     p = blind_sub.add_parser("report", help="итог слепого контроля: запись в таблицу результатов")
     p.add_argument("--label", default="", metavar="МЕТКА", help="метка записи")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
     p = blind_sub.add_parser("load", help="загрузить слепую разметку из шаблона (.csv)")
     p.add_argument("file", metavar="ФАЙЛ", help="заполненный шаблон .csv")
     p.add_argument("--yes", action="store_true", help="заменить значения, которые файл убирает")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
 
     p = eval_sub.add_parser("highlight", help="проверка выделения на экране (SC-003)")
     h_sub = p.add_subparsers(dest="highlight_command", parser_class=_Parser, metavar="КОМАНДА")
@@ -439,42 +437,42 @@ def _add_eval_results_parsers(eval_sub: argparse._SubParsersAction) -> None:
     p.add_argument("--screen", required=True, metavar="ММ:СС", help="время на экране")
     p.add_argument("--page", required=True, metavar="ММ:СС", help="время на странице очереди")
     p.add_argument("--label", default="", metavar="МЕТКА", help="метка записи")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
 
     p = eval_sub.add_parser("results", help="таблица результатов")
     p.add_argument("--stage", metavar="ЭТАП", help="только записи этого этапа")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
     p = eval_sub.add_parser("show", help="метрики записи и её случаи")
     p.add_argument("record", type=int, metavar="ЗАПИСЬ", help="номер записи")
     p.add_argument("--field", metavar="ПОЛЕ", help="только случаи этого поля")
     p.add_argument("--outcome", metavar="ИСХОД", help="только случаи с этим исходом")
     p.add_argument("--confirmed", action="store_true",
                    help="слепой контроль: только пары с подтверждённым значением системы")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
     p = eval_sub.add_parser("compare", help="сравнить две записи одного этапа")
     p.add_argument("a", type=int, metavar="A", help="номер первой записи")
     p.add_argument("b", type=int, metavar="B", help="номер второй записи")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
     p = eval_sub.add_parser("export", help="таблица результатов в CSV")
     p.add_argument("--out", metavar="ФАЙЛ", help="файл внутри папки данных, которого ещё нет")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
 
     p = eval_sub.add_parser("questions", help="вопросы для замера поиска")
     q_sub = p.add_subparsers(dest="questions_command", parser_class=_Parser, metavar="КОМАНДА")
     p = q_sub.add_parser("load", help="загрузить вопросы из файлов .toml")
     p.add_argument("files", nargs="+", metavar="ФАЙЛ", help="файлы вопросов .toml")
     p.add_argument("--origin", choices=("own", "set08", "set09"), help="откуда вопросы")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
     p = q_sub.add_parser("generate", help="предложить вопросы по эталону")
     p.add_argument("--false-premise", type=int, default=10, metavar="N",
                    help="сколько вопросов с ложной посылкой (по умолчанию 10)")
     p.add_argument("--out", metavar="ФАЙЛ", help="файл внутри папки данных, которого ещё нет")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
     p = q_sub.add_parser("clauses", help="подобрать пункты по ответам замера фичи 09")
     p.add_argument("--answers", required=True, metavar="ФАЙЛ", help="файл ответов .json")
     p.add_argument("--questions", required=True, metavar="ФАЙЛ", help="файл вопросов .toml")
     p.add_argument("--out", metavar="ФАЙЛ", help="файл внутри папки данных, которого ещё нет")
-    p.add_argument("--json", action="store_true", help=json_help)
+    _add_json(p, json_help)
 
 
 def _cmd_migrate(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
@@ -502,7 +500,7 @@ def _cmd_add(args: argparse.Namespace, settings: Settings, conn: psycopg.Connect
 def _cmd_list(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
     docs = registry.list_documents(conn)
     if args.json:
-        print(json.dumps(docs, ensure_ascii=False, indent=2))
+        _print_json(docs)
     else:
         print(render_list_text(docs))
     return 0
@@ -512,7 +510,7 @@ def _cmd_show(args: argparse.Namespace, settings: Settings, conn: psycopg.Connec
     seq = parse_document_id(args.id)
     doc = registry.show_document(conn, settings, seq)
     if args.json:
-        print(json.dumps(doc, ensure_ascii=False, indent=2))
+        _print_json(doc)
     else:
         print(render_show_text(doc))
     return 0
@@ -575,8 +573,7 @@ def _cmd_page_kinds_check(
 
 
 def _cmd_read(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
-    if args.all and args.ids:
-        raise UserError("Нельзя указать --all вместе с идентификаторами")
+    _reject_all_with_ids(args)
     seqs = [parse_document_id(i) for i in args.ids] or None
     result = reading.read_documents(
         conn, settings, seqs, all_documents=args.all, label=args.label
@@ -585,7 +582,7 @@ def _cmd_read(args: argparse.Namespace, settings: Settings, conn: psycopg.Connec
         print("Нечего читать: все документы прочитаны (перечитать: docreader read --all)")
         return 0
     if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        _print_json(result)
     else:
         print(render_read_text(result))
     if result["interrupted"]:
@@ -610,7 +607,7 @@ def _print_stage_run(
         print(nothing)
         return 0
     if args.json:
-        print(json.dumps(result.to_json(), ensure_ascii=False, indent=2))
+        _print_json(result.to_json())
     else:
         print(render_text(result))
     if result.interrupted:
@@ -622,8 +619,7 @@ def _print_stage_run(
 
 
 def _cmd_parse(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
-    if args.all and args.ids:
-        raise UserError("Нельзя указать --all вместе с идентификаторами")
+    _reject_all_with_ids(args)
     seqs = [parse_document_id(i) for i in args.ids] or None
     result = parsing.parse_documents(
         conn, settings, seqs, all_documents=args.all, label=args.label
@@ -632,8 +628,7 @@ def _cmd_parse(args: argparse.Namespace, settings: Settings, conn: psycopg.Conne
 
 
 def _cmd_extract(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
-    if args.all and args.ids:
-        raise UserError("Нельзя указать --all вместе с идентификаторами")
+    _reject_all_with_ids(args)
     seqs = [parse_document_id(i) for i in args.ids] or None
     result = extraction.extract_documents(
         conn, settings, seqs, all_documents=args.all, label=args.label
@@ -665,8 +660,10 @@ def _cmd_check(args: argparse.Namespace, settings: Settings, conn: psycopg.Conne
         if len(args.ids) != 2:
             raise UserError("check load: укажите один файл ответов страницы очереди")
         loaded = load_answers(conn, settings, Path(args.ids[1]))
-        print(json.dumps(loaded.to_json(), ensure_ascii=False, indent=2) if args.json
-              else render_check_load_text(loaded))
+        if args.json:
+            _print_json(loaded.to_json())
+        else:
+            print(render_check_load_text(loaded))
         return 0
     if args.ids and args.ids[0] == "undo":
         if len(args.ids) != 3:
@@ -675,12 +672,11 @@ def _cmd_check(args: argparse.Namespace, settings: Settings, conn: psycopg.Conne
         undone = decisions.undo(conn, settings, doc, args.ids[2], None)
         print(render_check_undo_json(undone) if args.json else render_check_undo_text(undone))
         return 0
-    if args.all and args.ids:
-        raise UserError("Нельзя указать --all вместе с идентификаторами")
+    _reject_all_with_ids(args)
     ids = [format_document_id(parse_document_id(i)) for i in args.ids] or None
     report = run_checks(conn, settings, ids, all_=args.all, again=args.again)
     if args.json:
-        print(json.dumps(report.to_json(), ensure_ascii=False, indent=2))
+        _print_json(report.to_json())
     elif report.run_id is None and not report.skipped:
         print("Нет договоров, которым нужна проверка: все проверки актуальны")
     else:
@@ -689,8 +685,7 @@ def _cmd_check(args: argparse.Namespace, settings: Settings, conn: psycopg.Conne
 
 
 def _cmd_index(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
-    if args.all and args.ids:
-        raise UserError("Нельзя указать --all вместе с идентификаторами")
+    _reject_all_with_ids(args)
     seqs = [parse_document_id(i) for i in args.ids] or None
     result = indexing.index_documents(
         conn, settings, seqs, all_documents=args.all, label=args.label
@@ -742,7 +737,7 @@ def _cmd_recognize(args: argparse.Namespace, settings: Settings, conn: psycopg.C
         return 0
     data = result.to_json()
     if args.json:
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+        _print_json(data)
     else:
         print(render_recognize_text(data))
     if result.interrupted:
@@ -765,7 +760,7 @@ def _cmd_text(args: argparse.Namespace, settings: Settings, conn: psycopg.Connec
         view = textview.load_page(conn, seq, args.page)
         text = render_page_text(view)
     if args.json:
-        print(json.dumps(view, ensure_ascii=False, indent=2))
+        _print_json(view)
     else:
         print(text)
     return 0
@@ -775,7 +770,7 @@ def _cmd_outline(args: argparse.Namespace, settings: Settings, conn: psycopg.Con
     seq = parse_document_id(args.id)
     outline = clauseview.load_outline(conn, seq)
     if args.json:
-        print(json.dumps(outline.to_json(), ensure_ascii=False, indent=2))
+        _print_json(outline.to_json())
     else:
         print(render_outline_text(outline))
     return 0
@@ -790,7 +785,7 @@ def _cmd_fields(args: argparse.Namespace, settings: Settings, conn: psycopg.Conn
         for item in data["fields"]:
             status = statuses.get(item["field"]) if statuses is not None else None
             item["status"] = status.to_json() if status is not None else None
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+        _print_json(data)
     else:
         print(render_fields_text(view, statuses))
     return 0
@@ -800,7 +795,7 @@ def _cmd_clause(args: argparse.Namespace, settings: Settings, conn: psycopg.Conn
     seq, key = parse_clause_id(args.id)
     view = clauseview.load_clause(conn, seq, key, own=args.own)
     if args.json:
-        print(json.dumps(view.to_json(), ensure_ascii=False, indent=2))
+        _print_json(view.to_json())
     else:
         print(render_clause_text(view))
     return 0
@@ -809,7 +804,7 @@ def _cmd_clause(args: argparse.Namespace, settings: Settings, conn: psycopg.Conn
 def _cmd_passage(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
     view = passageview.load_passage(conn, args.id)
     if args.json:
-        print(json.dumps(view.to_json(), ensure_ascii=False, indent=2))
+        _print_json(view.to_json())
     else:
         print(render_passage_text(view))
     return 0
@@ -914,7 +909,7 @@ def _cmd_search(args: argparse.Namespace, settings: Settings, conn: psycopg.Conn
         document_id=args.document,
     )
     if args.json:
-        print(json.dumps(result.to_json(), ensure_ascii=False, indent=2))
+        _print_json(result.to_json())
     else:
         print(render_search_text(result), end="")
     return 0
@@ -928,7 +923,7 @@ def _cmd_read_report(
         target = _write_report_csv(render_read_report_csv(report), args.csv, settings, "reading")
         print(f"Отчёт сохранён: {target}")
     elif args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        _print_json(report)
     elif not report["documents"]:
         print(NO_READ_DOCUMENTS)
     else:
@@ -1000,7 +995,7 @@ def _cmd_recognize_report(
             )
             print(f"Отчёт сохранён: {target}")
         elif args.json:
-            print(json.dumps({"pages": pages}, ensure_ascii=False, indent=2))
+            _print_json({"pages": pages})
         elif not pages:
             print(NO_REVIEW_PAGES)
         else:
@@ -1014,7 +1009,7 @@ def _cmd_recognize_report(
         )
         print(f"Отчёт сохранён: {target}")
     elif args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        _print_json(report)
     elif not report["documents"]:
         print(NO_SCAN_DOCUMENTS)
     else:
@@ -1030,7 +1025,7 @@ def _cmd_recognize_eval(
     )
     data = result.to_json(with_diffs=args.diff)
     if args.json:
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+        _print_json(data)
     else:
         print(render_recognize_eval_text(data, str(result.report_path), with_diff=args.diff))
     return 0
@@ -1202,8 +1197,10 @@ def _cmd_eval_review_time(
         conn, settings, values=args.values, screen_seconds=screen_seconds,
         page_seconds=page_seconds, label=args.label,
     )
-    print(json.dumps(record, ensure_ascii=False) if args.json
-          else render_review_time_text(record))
+    if args.json:
+        _print_json(record, indent=None)
+    else:
+        print(render_review_time_text(record))
     return 0
 
 
@@ -1252,29 +1249,29 @@ def _cmd_eval_questions(
         loaded = questions.load_questions(
             conn, [Path(f) for f in args.files], settings.data_dir, origin
         )
-        print(
-            json.dumps(loaded.to_json(), ensure_ascii=False, indent=2) if args.json
-            else render_eval_questions_load_text(loaded)
-        )
+        if args.json:
+            _print_json(loaded.to_json())
+        else:
+            print(render_eval_questions_load_text(loaded))
         return 0
     if command == "generate":
         generated = questions.generate_questions(
             conn, settings.data_dir, Path(args.out) if args.out else None, args.false_premise
         )
-        print(
-            json.dumps(generated.to_json(), ensure_ascii=False, indent=2) if args.json
-            else render_eval_questions_generate_text(generated)
-        )
+        if args.json:
+            _print_json(generated.to_json())
+        else:
+            print(render_eval_questions_generate_text(generated))
         return 0
     if command == "clauses":
         proposed = questions.propose_clauses(
             Path(args.answers), Path(args.questions), settings.data_dir,
             Path(args.out) if args.out else None,
         )
-        print(
-            json.dumps(proposed.to_json(), ensure_ascii=False, indent=2) if args.json
-            else render_eval_questions_clauses_text(proposed)
-        )
+        if args.json:
+            _print_json(proposed.to_json())
+        else:
+            print(render_eval_questions_clauses_text(proposed))
         return 0
     raise UserError("укажите команду: eval questions load, generate или clauses")
 
