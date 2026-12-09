@@ -1,6 +1,7 @@
 """The language model client (feature 05, research R-1; contracts/model.md).
 
-The only module that imports `openai` and `instructor`. The model is reached through an
+The only module that imports `instructor`, and the one place `openai` clients are made
+(`make_openai_client`, also for `embedding.py`). The model is reached through an
 OpenAI-compatible server on this machine; the code knows only its address.
 
 Guards (critical, CLAUDE.md «Model routing»):
@@ -38,6 +39,7 @@ __all__ = [
     "ModelUnavailable",
     "is_local_model_url",
     "load_client",
+    "make_openai_client",
 ]
 
 _MODES = {
@@ -156,6 +158,43 @@ class ModelClient:
             raise self._translate(exc) from None
 
 
+def make_openai_client(
+    base_url: str,
+    timeout_s: float,
+    transport: httpx2.BaseTransport | None,
+    *,
+    section: str,
+    of_model: str,
+    model: str,
+) -> openai.OpenAI:
+    """An `openai` client for a model server on this machine, or EnvironmentProblem.
+
+    The one place both model clients are made (`load_client`, `embedding.load_embedder`):
+    the address must be local (principle I) — in the words `of_model` and the settings
+    `section` of the message; DOCREADER_FORBID_MODELS forbids the real transport
+    (`model` names it in the message). The HTTP client ignores proxy variables and does not
+    follow redirects, so a request goes only to the checked address (F-004). `transport`
+    replaces the network (tests). The loggers of `openai` and `instructor` are silenced
+    first: their messages can carry contract text (FR-015).
+    """
+    _silence_loggers()
+    base_url = base_url.strip()  # the address checked is the address used
+    if not is_local_model_url(base_url):
+        raise EnvironmentProblem(
+            f"Адрес {of_model} {base_url!r} не на этой машине — укажите в "
+            f"[{section}] base_url адрес localhost, 127.0.0.1 или ::1 (принцип I)"
+        )
+    if transport is None and models_forbidden():
+        raise ModelsForbidden(f"На этой машине {model} не запускается ({FORBID_MODELS_ENV})")
+    return openai.OpenAI(
+        base_url=base_url,
+        api_key="local",
+        max_retries=0,
+        timeout=float(timeout_s),
+        http_client=httpx2.Client(transport=transport, trust_env=False, follow_redirects=False),
+    )
+
+
 def load_client(
     settings: ExtractionSettings, transport: httpx2.BaseTransport | None = None
 ) -> ModelClient:
@@ -164,21 +203,12 @@ def load_client(
     `transport` replaces the network (tests); without it the real network transport is
     used, which DOCREADER_FORBID_MODELS forbids.
     """
-    if not is_local_model_url(settings.base_url):
-        raise EnvironmentProblem(
-            f"Адрес модели {settings.base_url!r} не на этой машине — укажите в "
-            "[extraction] base_url адрес localhost, 127.0.0.1 или ::1 (принцип I)"
-        )
-    if transport is None and models_forbidden():
-        raise ModelsForbidden(
-            f"На этой машине языковая модель не запускается ({FORBID_MODELS_ENV})"
-        )
-    _silence_loggers()
-    client = openai.OpenAI(
-        base_url=settings.base_url,
-        api_key="local",
-        max_retries=0,
-        timeout=float(settings.timeout_s),
-        http_client=httpx2.Client(transport=transport) if transport is not None else None,
+    client = make_openai_client(
+        settings.base_url,
+        settings.timeout_s,
+        transport,
+        section="extraction",
+        of_model="модели",
+        model="языковая модель",
     )
     return ModelClient(settings, client)

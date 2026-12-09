@@ -17,7 +17,6 @@ Guards (critical, CLAUDE.md «Model routing»), the same as `llm.py`:
 
 from __future__ import annotations
 
-import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -25,9 +24,9 @@ from dataclasses import dataclass
 import httpx2
 import openai
 
-from docreader.config import EmbeddingSettings, is_local_model_url
-from docreader.errors import EnvironmentProblem, ModelUnavailable
-from docreader.guards import FORBID_MODELS_ENV, ModelsForbidden, models_forbidden
+from docreader import llm
+from docreader.config import EmbeddingSettings
+from docreader.errors import ModelUnavailable
 
 __all__ = [
     "Embedder",
@@ -37,7 +36,6 @@ __all__ = [
     "load_embedder",
 ]
 
-_SILENCED_LOGGERS = ("openai", "httpx", "httpx2")
 _PROBE = "проверка"
 
 
@@ -145,34 +143,21 @@ def _unit(vector: list[float]) -> list[float]:
     return [x / norm for x in vector]
 
 
-def _silence_loggers() -> None:
-    for name in _SILENCED_LOGGERS:
-        logging.getLogger(name).setLevel(logging.CRITICAL)
-
-
-def load_embedder(  # noqa: DR201 — до обзора (фича 15)
+def load_embedder(
     settings: EmbeddingSettings, transport: httpx2.BaseTransport | None = None
 ) -> Embedder:
     """A client for the search model server of `settings`, or EnvironmentProblem.
 
     `transport` replaces the network (tests); without it the real network transport is
-    used, which DOCREADER_FORBID_MODELS forbids.
+    used, which DOCREADER_FORBID_MODELS forbids. The client is made by
+    `llm.make_openai_client`, with the same guards as the language model's.
     """
-    if not is_local_model_url(settings.base_url):
-        raise EnvironmentProblem(
-            f"Адрес модели поиска {settings.base_url!r} не на этой машине — укажите в "
-            "[embedding] base_url адрес localhost, 127.0.0.1 или ::1 (принцип I)"
-        )
-    if transport is None and models_forbidden():
-        raise ModelsForbidden(
-            f"На этой машине модель поиска не запускается ({FORBID_MODELS_ENV})"
-        )
-    _silence_loggers()
-    client = openai.OpenAI(
-        base_url=settings.base_url,
-        api_key="local",
-        max_retries=0,
-        timeout=float(settings.timeout_s),
-        http_client=httpx2.Client(transport=transport) if transport is not None else None,
+    client = llm.make_openai_client(
+        settings.base_url,
+        settings.timeout_s,
+        transport,
+        section="embedding",
+        of_model="модели поиска",
+        model="модель поиска",
     )
     return Embedder(settings, client)

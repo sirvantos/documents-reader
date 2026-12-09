@@ -110,8 +110,8 @@ duplicate_tokens = 100  # порог по замеру T016 2026-12-09: 80 — 1
 
 [tool.codecheck.network_modules]
 # Modules that may open a network connection (DR102), each with the reason read from its code.
-"src/docreader/llm.py" = "к языковой модели только по петлевому адресу: load_client отказывает, если не config.is_local_model_url; клиент по умолчанию читает переменные прокси (trust_env) и идёт по перенаправлениям — до обзора (фича 15)"
-"src/docreader/embedding.py" = "к модели поиска только по петлевому адресу: load_embedder отказывает, если не config.is_local_model_url; клиент по умолчанию читает переменные прокси (trust_env) и идёт по перенаправлениям — до обзора (фича 15)"
+"src/docreader/llm.py" = "к языковой модели только по петлевому адресу: make_openai_client отказывает, если не config.is_local_model_url, и делает HTTP-клиент без переменных прокси (trust_env=False) и без перенаправлений (F-004)"
+"src/docreader/embedding.py" = "к модели поиска только по петлевому адресу: клиент делает llm.make_openai_client — отказ, если не config.is_local_model_url, без переменных прокси и без перенаправлений (F-004)"
 "src/docreader/reranker.py" = "к модели переранжирования только по петлевому адресу: load_reranker отказывает, если не config.is_local_model_url; trust_env=False"
 "src/docreader/screen.py" = "проба свободного порта: bind на 127.0.0.1 (HOST), соединений наружу нет"
 
