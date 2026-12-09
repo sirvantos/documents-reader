@@ -34,7 +34,7 @@ from docreader import (
     rules,
     search,
 )
-from docreader.config import Settings
+from docreader.config import Settings, inside_data_dir, relative_label
 from docreader.errors import UserError
 from docreader.fields import FIELD_NAMES
 from docreader.gold import REVIEW_PATHS, GoldState, current_sha256
@@ -211,14 +211,6 @@ def write_csv(path: Path, header: Sequence[str], rows: Sequence[Sequence[str]]) 
     writer.writerows(rows)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(buffer.getvalue(), encoding="utf-8-sig")
-
-
-def relative_label(path: Path, data_dir: Path) -> str:
-    """Relative to the data folder when inside it, else only the file name."""
-    try:
-        return path.resolve().relative_to(data_dir.resolve()).as_posix()  # noqa: DR105 — до обзора (фича 15)
-    except ValueError:
-        return path.name
 
 
 # --- system values ----------------------------------------------------------------------------
@@ -835,8 +827,8 @@ def new_file_path(
     name gets a counter."""
     if out is not None:
         try:
-            out.resolve().relative_to(data_dir.resolve())  # noqa: DR105 — до обзора (фича 15)
-        except ValueError:
+            inside_data_dir(out, data_dir, allow_root=True)
+        except UserError:
             raise UserError(
                 "Файл можно записать только в папку данных (DOCREADER_DATA_DIR): "
                 "значения договоров не выносятся из неё"

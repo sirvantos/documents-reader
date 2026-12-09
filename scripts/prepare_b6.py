@@ -384,16 +384,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     from PIL import ImageDraw
 
     from docreader import db
-    from docreader.config import copy_file, load_settings
-    from docreader.errors import EnvironmentProblem
+    from docreader.config import copy_file, inside_data_dir, load_settings
+    from docreader.errors import EnvironmentProblem, UserError
     from docreader.ocr import render_page
     from docreader.pdfpages import open_pdf
 
     try:
         settings = load_settings()
         folder = Path(args.folder) if args.folder else settings.data_dir / "ocr-eval"
-        if not folder.resolve().is_relative_to(settings.data_dir.resolve()):  # noqa: DR105 — до обзора (фича 15)
-            raise Stop("папка замера должна лежать в папке данных (там реальные тексты)")
+        try:
+            inside_data_dir(folder, settings.data_dir, allow_root=True)
+        except UserError:
+            raise Stop("папка замера должна лежать в папке данных (там реальные тексты)") from None
         conn = db.connect(settings)
         db.ensure_schema_current(conn)
         candidates, lines_by_page = _load_candidates(conn, settings)

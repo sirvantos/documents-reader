@@ -19,7 +19,7 @@ from pathlib import Path
 import psycopg
 
 from docreader import evaluation
-from docreader.config import Settings
+from docreader.config import Settings, relative_label
 from docreader.errors import UserError
 from docreader.outcomes import EvalStage
 from docreader.runs import code_version
@@ -156,7 +156,7 @@ def load(
         },
         gold_sha256=None, questions_sha256=None, reviewed_share=None, blind_summary=None,
         metrics=metrics, cases=cases, review_file=None,
-        from_file=evaluation.relative_label(path, settings.data_dir),
+        from_file=relative_label(path, settings.data_dir),
     )
     return LoadResult(record, counts["correct"], counts["wrong"], counts["unlabeled"])
 

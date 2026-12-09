@@ -21,7 +21,7 @@ from typing import Any
 import psycopg
 
 from docreader import catalog, extraction, extraction_text, gold, passages, rules, wordforms
-from docreader.config import Settings
+from docreader.config import Settings, inside_data_dir, relative_label
 from docreader.errors import UserError
 from docreader.fields import FIELD_NAMES
 from docreader.gold import REVIEW_PATHS, GoldPath, GoldState
@@ -407,14 +407,14 @@ def new_build(
     settings: Settings, out_dir: Path | None, *, parent: str = "eval", prefix: str = "review"
 ) -> tuple[str, Path]:
     """A build id and its folder: `--out` inside the data dir, else `<parent>/<prefix>-<build>`."""
-    data = settings.data_dir.resolve()
     if out_dir is not None:
-        folder = out_dir.resolve()
-        if folder == data or not folder.is_relative_to(data):  # noqa: DR105 — до обзора (фича 15)
+        try:
+            folder = inside_data_dir(out_dir, settings.data_dir)
+        except UserError:
             raise UserError(
                 "Папка --out должна лежать внутри папки данных (DOCREADER_DATA_DIR): "
                 "значения договоров не выносятся из неё"
-            )
+            ) from None
         if folder.exists():
             raise UserError(f"Папка {folder.name} уже есть — укажите новую, поверх не пишу")
         return f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}", folder
@@ -499,7 +499,7 @@ def build_review(
     (folder / "index.html").write_text(render_html(build, cards_json), encoding="utf-8")
     counts = Counter(c.mark for c in cards)
     return ReviewBuilt(
-        path=(folder / "index.html").relative_to(settings.data_dir.resolve()).as_posix(),  # noqa: DR105 — до обзора (фича 15)
+        path=relative_label(folder / "index.html", settings.data_dir),
         build=build,
         cards=len(cards),
         marks={m.value: counts.get(m, 0) for m in Mark},

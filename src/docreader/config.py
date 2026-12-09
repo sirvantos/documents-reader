@@ -285,9 +285,9 @@ def inside_data_dir(path: Path, data_dir: Path, *, allow_root: bool = False) -> 
     The one check «inside the data folder» of the project: symlinks are followed, so a link
     that points out of the folder is refused. The folder itself counts only with `allow_root`.
     """
-    try:
-        root = data_dir.expanduser().resolve()
-        resolved = path.expanduser().resolve()
+    try:  # no `~` expansion: the path checked must be the path the caller writes
+        root = data_dir.resolve()
+        resolved = path.resolve()
     except (OSError, ValueError) as exc:  # a NUL byte, a symlink loop
         raise UserError(f"Путь {str(path)!r} не разобран: {exc} — укажите другой") from None
     if resolved == root:
@@ -297,6 +297,17 @@ def inside_data_dir(path: Path, data_dir: Path, *, allow_root: bool = False) -> 
     if root not in resolved.parents:
         raise UserError(f"Путь {resolved} вне папки данных {root} — укажите путь внутри неё")
     return resolved
+
+
+def relative_label(path: Path, data_dir: Path) -> str:
+    """How a file is named in records and output: relative to the data folder when it lies
+    inside it (links followed, as `inside_data_dir`), else only its own name — never where
+    outside the data folder it is (F-006, feature 15)."""
+    try:
+        resolved = inside_data_dir(path, data_dir, allow_root=True)
+    except UserError:
+        return path.name
+    return resolved.relative_to(data_dir.resolve()).as_posix()
 
 
 def copy_file(settings: Settings, copy_path: str) -> Path:

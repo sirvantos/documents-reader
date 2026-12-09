@@ -20,6 +20,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from docreader import catalog, textnorm
+from docreader.config import inside_data_dir, relative_label
 from docreader.errors import UserError
 from docreader.ids import format_clause_id, format_document_id, parse_clause_id, parse_document_id
 
@@ -356,14 +357,6 @@ def composition_warnings(c: Composition) -> list[str]:
     return warnings
 
 
-def source_name(path: Path, data_dir: Path) -> str:
-    """The path relative to the data folder when inside it, else the file name."""
-    try:
-        return path.resolve().relative_to(data_dir.resolve()).as_posix()  # noqa: DR105 — до обзора (фича 15)
-    except ValueError:
-        return path.name
-
-
 def _problems(
     drafts: list[QuestionDraft],
     documents: set[str],
@@ -408,7 +401,7 @@ def load_questions(
     results: list[FileLoad] = []
     conflicts: list[Conflict] = []
     for path, raw, parsed in parsed_files:
-        name = source_name(path, data_dir)
+        name = relative_label(path, data_dir)
         good, bad = _problems(parsed.questions, documents, clauses)
         errors = [QuestionError(n, r) for n, r in parsed.errors] + bad
         errors.sort(key=lambda e: e.number)
@@ -480,10 +473,9 @@ def _stamp() -> str:
 def _output_path(data_dir: Path, out: Path | None, default_name: str) -> Path:
     """Where a new file goes: inside the data folder, never over an existing file."""
     path = out if out is not None else data_dir / "questions" / default_name
-    resolved = path.resolve()
     try:
-        resolved.relative_to(data_dir.resolve())  # noqa: DR105 — до обзора (фича 15)
-    except ValueError:
+        resolved = inside_data_dir(path, data_dir, allow_root=True)
+    except UserError:
         raise UserError("Файл можно записать только в папку данных") from None
     if out is None:  # a generated name never collides: a counter is added
         stem, suffix, counter = path.stem, path.suffix, 1
@@ -500,10 +492,6 @@ def _write_new(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as handle:  # "x": never over an existing file
         handle.write(content)
-
-
-def _relative(path: Path, data_dir: Path) -> str:
-    return path.resolve().relative_to(data_dir.resolve()).as_posix()  # noqa: DR105 — до обзора (фича 15)
 
 
 def question_text(field_name: str) -> str:
@@ -578,7 +566,7 @@ def generate_questions(
         }, None))
     entries += premises
     _write_new(path, _write_set("generated", entries))
-    return GenerateReport(_relative(path, data_dir), with_answer, no_answer, len(premises),
+    return GenerateReport(relative_label(path, data_dir), with_answer, no_answer, len(premises),
                           max(0, false_premise - len(premises)),
                           max(0, MIN_WITHOUT_ANSWER - no_answer))
 
@@ -649,4 +637,4 @@ def propose_clauses(
         entries.append((changed, PROPOSAL_COMMENT))
     origin = parsed.origin.value if parsed.origin else None
     _write_new(path, _write_set(origin, entries))
-    return ClausesReport(_relative(path, data_dir), without, proposed, without - proposed)
+    return ClausesReport(relative_label(path, data_dir), without, proposed, without - proposed)

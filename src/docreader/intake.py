@@ -364,7 +364,7 @@ def _process_file(ctx: _Context, item: _Input) -> dict:
         source_path=(
             str(path) if ctx.source_prefix is None else f"{ctx.source_prefix}{path.name}"
         ),
-        copy_path=copy.relative_to(ctx.settings.data_dir).as_posix(),  # noqa: DR105 — до обзора (фича 15)
+        copy_path=copy.relative_to(ctx.settings.data_dir).as_posix(),  # noqa: DR105 — значение для базы: копию положил в originals_dir сам _place_copy
         size_bytes=size,
         note=ctx.note,
         pages=list(zip(metrics, kinds, strict=True)),

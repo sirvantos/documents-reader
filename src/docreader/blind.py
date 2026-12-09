@@ -17,6 +17,7 @@ from typing import Any
 import psycopg
 
 from docreader import catalog, evaluation, gold, outcomes, values
+from docreader.config import relative_label
 from docreader.errors import UserError
 from docreader.gold import SYSTEM_CONFIRMED_PATHS, GoldPath, GoldState
 from docreader.outcomes import BlindOutcome, EvalStage, GoldValue
@@ -176,7 +177,7 @@ def run_pick(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(gold.write_template(catalog.PROTOTYPE, documents))
     return PickReport(
-        documents, [d for d in documents if d in layer], evaluation.relative_label(path, data_dir)
+        documents, [d for d in documents if d in layer], relative_label(path, data_dir)
     )
 
 
@@ -288,7 +289,7 @@ def blind_report(conn: psycopg.Connection, data_dir: Path, label: str) -> BlindR
         evaluation.write_csv(
             path, ["document_id", "field", "outcome", "blind", "reviewed", "path"], csv_rows
         )
-        return evaluation.relative_label(path, data_dir)
+        return relative_label(path, data_dir)
 
     record = evaluation.write_record(
         conn,

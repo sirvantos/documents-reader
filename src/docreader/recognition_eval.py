@@ -23,7 +23,7 @@ from pathlib import Path
 
 import psycopg
 
-from docreader.config import Settings
+from docreader.config import Settings, inside_data_dir
 from docreader.errors import UserError
 from docreader.quality import LOW_QUALITY, recognition_flags
 from docreader.textnorm import locate, normalize_chars
@@ -536,7 +536,11 @@ def _evaluate_control(
 
 
 def _inside(folder: Path, data_dir: Path) -> bool:
-    return folder.resolve().is_relative_to(data_dir.resolve())  # noqa: DR105 — до обзора (фича 15)
+    try:
+        inside_data_dir(folder, data_dir, allow_root=True)
+    except UserError:
+        return False
+    return True
 
 
 def run_eval(

@@ -42,7 +42,7 @@ from docreader import (
 from docreader.answer_check import AnswerOutcome
 from docreader.check_queue import build_queue, load_answers
 from docreader.checks import run_checks, summarize
-from docreader.config import Settings, inside_data_dir, load_settings
+from docreader.config import Settings, inside_data_dir, load_settings, relative_label
 from docreader.errors import DocreaderError, EnvironmentProblem, UserError
 from docreader.gold import GoldFileError
 from docreader.ids import format_document_id, parse_clause_id, parse_document_id
@@ -1048,14 +1048,6 @@ def _review_build(data: bytes) -> str:
     return build
 
 
-def _file_label(path: Path, data_dir: Path) -> str:
-    """The file name stored with the load: relative to the data folder when it is inside it."""
-    try:
-        return path.resolve().relative_to(data_dir.resolve()).as_posix()  # noqa: DR105 — до обзора (фича 15)
-    except ValueError:
-        return path.name
-
-
 def _cmd_eval(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
     if args.eval_command == "review":
         built = review.build_review(
@@ -1100,7 +1092,7 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings, conn: psycopg.Connec
     report = gold.load(
         conn,
         parsed,
-        file_name=_file_label(path, settings.data_dir),
+        file_name=relative_label(path, settings.data_dir),
         file_bytes=data,
         yes=args.yes,
     )
@@ -1132,7 +1124,7 @@ def _cmd_eval_template(
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(gold.write_template(fields, documents))
-    label = evaluation.relative_label(path, settings.data_dir)
+    label = relative_label(path, settings.data_dir)
     if args.json:
         print(render_eval_template_json(label, len(documents), len(fields)))
     else:
@@ -1168,7 +1160,7 @@ def _cmd_eval_blind(
         raise UserError(f"файл не читается: {path}") from None
     parsed = blind.parse_blind_file(conn, data)
     loaded = gold.load(
-        conn, parsed, file_name=_file_label(path, settings.data_dir), file_bytes=data,
+        conn, parsed, file_name=relative_label(path, settings.data_dir), file_bytes=data,
         yes=args.yes,
     )
     print(render_eval_load_json(parsed, loaded) if args.json
