@@ -39,13 +39,22 @@ Places where this project already went wrong, or where a mistake costs most:
   without that check is a finding even in a listed module — the program cannot see it.
 - **SQL.** Values only as parameters (`%s`); names from code through `psycopg.sql` or a
   `# noqa: S608 — <which constant>` exception; transactions as «Правила кода» say.
+- **L-01 Path from outside.** A path from an argument, the browser or a database row is
+  checked with `config.inside_data_dir` / `config.new_file_path` before anything is written or
+  removed there.
+- **L-05 Built strings.** A table or column name in SQL is `psycopg.sql.Identifier`, never a
+  `str` parameter under an S608 exception; TOML and JSON are written by a serializer, not an
+  f-string; every database URL, tests included, is checked for locality before `CREATE` /
+  `DROP`.
 - **Nothing is lost silently.** `zip(..., strict=...)`, `except Exception` only at the
   boundary of one document, every `failed` / `needs_review` carries its reason.
 - **Repetition.** A new copy of something that exists
   (`uv run python scripts/codecheck.py --duplicates`).
 - **Results between modules** are `dataclass` or `TypedDict`, not loose dicts or tuples.
 - **Exceptions** (`# noqa`, `# type: ignore`) name the code and the real reason.
-- **Accepted lessons:** table «Уроки» in `specs/021-code-quality-review/review.md`.
+- **Accepted lessons:** `docs/tech-context.md` «Правила кода» (items marked «урок L-NN»); the
+  history of each, with the findings it came from, is the table «Уроки» in
+  `specs/021-code-quality-review/review.md`.
 
 ## Project documents win
 

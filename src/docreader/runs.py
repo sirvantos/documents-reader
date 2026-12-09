@@ -27,7 +27,7 @@ def code_version() -> str:
         )
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError):  # noqa: DR302 — falls through to the «+nogit» version below
         pass
     return f"{importlib.metadata.version('docreader')}+nogit"  # git missing or failed
 

@@ -392,3 +392,142 @@ def test_listed_module_must_exist(tmp_path: Path, capsys: pytest.CaptureFixture[
     pp = make_project(tmp_path, {"src/a.py": "x = 1\n"}, config)
     assert cc.main(["--config", str(pp)]) == 2
     assert "src/gone.py" in capsys.readouterr().err
+
+
+# --- DR107: a model client that trusts the environment (lesson L-04, feature 15 T030) ----
+
+NET = '[tool.codecheck.network_modules]\n"src/pkg/llm.py" = "петлевой адрес модели"\n'
+
+
+def _net_project(tmp_path: Path, source: str) -> Path:
+    return make_project(
+        tmp_path, {"src/pkg/llm.py": source},
+        BASE_CONFIG.replace("[tool.codecheck.network_modules]\n", NET),
+    )
+
+
+@pytest.mark.parametrize("source", [
+    "import httpx\nc = httpx.Client(timeout=5)\n",
+    "import httpx2\nc = httpx2.AsyncClient(trust_env=True)\n",
+    "import httpx2\nr = httpx2.post(u, json={})\n",
+    "import openai\nc = openai.OpenAI(base_url=u)\n",
+    "import openai\nc = openai.OpenAI(base_url=u, http_client=None)\n",
+    "import openai\nc = openai.OpenAI(base_url=u, http_client=made)\n",
+    "import openai\nc = openai.AzureOpenAI(base_url=u)\n",
+    "import openai\nc = openai.DefaultHttpxClient()\n",
+    "import requests\nr = requests.get(u)\n",
+    "from httpx import Client\nc = Client()\n",
+    "import httpx as hx\nc = hx.Client(**options)\n",
+])
+def test_client_that_trusts_the_environment_is_found(tmp_path: Path, check, source: str) -> None:  # type: ignore[no-untyped-def]
+    code, lines = check(_net_project(tmp_path, source))
+    assert code == 1
+    found = findings(lines, "DR107")
+    assert len(found) == 1, lines
+    assert found[0].startswith("src/pkg/llm.py:2:")
+
+
+@pytest.mark.parametrize("source", [
+    "import httpx2\nc = httpx2.Client(transport=t, trust_env=False, follow_redirects=False)\n",
+    "import httpx\nr = httpx.get(u, trust_env=False)\n",
+    "import openai\nimport httpx2\n"
+    "c = openai.OpenAI(base_url=u, http_client=httpx2.Client(trust_env=False))\n",
+    "import httpx2\nt = httpx2.MockTransport(h)\n",
+    "import openai\nc = openai.OpenAI(http_client=openai.DefaultHttpxClient(trust_env=False))\n",
+])
+def test_client_that_ignores_the_environment_is_accepted(  # type: ignore[no-untyped-def]
+    tmp_path: Path, check, source: str
+) -> None:
+    code, lines = check(_net_project(tmp_path, source))
+    assert code == 0, lines
+
+
+def test_client_exception_with_reason_is_accepted(tmp_path: Path, check) -> None:  # type: ignore[no-untyped-def]
+    source = "import httpx\nc = httpx.Client()  # noqa: DR107 — пример: прокси нужен намеренно\n"
+    code, lines = check(_net_project(tmp_path, source))
+    assert code == 0, lines
+
+
+def test_client_exception_without_reason_is_dr301(tmp_path: Path, check) -> None:  # type: ignore[no-untyped-def]
+    source = "import httpx\nc = httpx.Client()  # noqa: DR107\n"
+    _code, lines = check(_net_project(tmp_path, source))
+    assert findings(lines, "DR301"), lines
+
+
+# --- DR302: an `except` that loses the failure silently (lesson L-09, feature 15 T030) ----
+
+
+@pytest.mark.parametrize("body", [
+    "pass", "continue", "return", "return None", "return ()", "return []", "return {}",
+    'return ""', "...", '"""nothing to do"""', 'return b""', "return set()", "return list()",
+    "return dict()", "return tuple()", "return frozenset()",
+])
+def test_silent_except_is_found(tmp_path: Path, check, body: str) -> None:  # type: ignore[no-untyped-def]
+    source = f"""\
+        def f(items):
+            for item in items:
+                try:
+                    use(item)
+                except ValueError:
+                    {body}
+            return 1
+        """
+    code, lines = check(make_project(tmp_path, {"src/pkg/a.py": source}))
+    assert code == 1
+    found = findings(lines, "DR302")
+    assert len(found) == 1, lines
+    assert found[0].startswith("src/pkg/a.py:5:")
+
+
+@pytest.mark.parametrize("body", [
+    "raise",
+    "return 0",
+    "log(item)\n                    continue",
+    "problems.append(item)\n                    continue",
+    "return default",
+    "return False",
+    "return set(item)",
+])
+def test_except_that_says_something_is_accepted(tmp_path: Path, check, body: str) -> None:  # type: ignore[no-untyped-def]
+    source = f"""\
+        def f(items, default):
+            for item in items:
+                try:
+                    use(item)
+                except ValueError:
+                    {body}
+            return 1
+        """
+    _code, lines = check(make_project(tmp_path, {"src/pkg/a.py": source}))
+    assert not findings(lines, "DR302"), lines
+
+
+def test_silent_except_with_reason_is_accepted(tmp_path: Path, check) -> None:  # type: ignore[no-untyped-def]
+    source = """\
+        def f():
+            try:
+                use()
+            except ValueError:  # noqa: DR302 — пустое значение тут и есть ответ «нет данных»
+                return None
+        """
+    code, lines = check(make_project(tmp_path, {"src/pkg/a.py": source}))
+    assert code == 0, lines
+
+
+def test_silent_except_in_tests_is_not_checked(tmp_path: Path, check) -> None:  # type: ignore[no-untyped-def]
+    source = "def test_a():\n    try:\n        use()\n    except ValueError:\n        pass\n"
+    _code, lines = check(make_project(tmp_path, {"tests/test_a.py": source}))
+    assert not findings(lines, "DR302"), lines
+
+
+def test_exception_goes_on_the_first_line_of_a_handler(tmp_path: Path, check) -> None:  # type: ignore[no-untyped-def]
+    source = """\
+        def f():
+            try:
+                use()
+            except (ValueError,  # noqa: DR302 — пустое значение тут и есть ответ
+                    KeyError):
+                return None
+        """
+    code, lines = check(make_project(tmp_path, {"src/pkg/a.py": source}))
+    assert code == 0, lines

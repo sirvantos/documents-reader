@@ -202,7 +202,7 @@ def _text(position: Any, level: Any) -> str:
     """Text at the iterator position; tesserocr raises "No text returned" on an empty one."""
     try:
         return str(position.GetUTF8Text(level) or "")
-    except RuntimeError:
+    except RuntimeError:  # noqa: DR302 — tesserocr raises «No text returned» on an empty position: no text is the answer; an engine failure here would also read as an empty line (not narrowed by message: the text is unverified on this server)
         return ""
 
 

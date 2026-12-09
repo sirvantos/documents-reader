@@ -100,8 +100,8 @@ def test_network_client_outside_list_is_found(tmp_path: Path, check, source: str
 def test_network_client_in_listed_module_is_accepted(tmp_path: Path, check, source: str) -> None:  # type: ignore[no-untyped-def]
     config = with_modules("network_modules", {"src/pkg/llm.py": "петлевой адрес модели"})
     pp = make_project(tmp_path, {"src/pkg/llm.py": source}, config)
-    code, lines = check(pp)
-    assert code == 0, lines
+    _code, lines = check(pp)
+    assert not findings(lines, "DR102"), lines  # DR107 may still ask for trust_env=False
 
 
 # --- DR103: a program that sends data off the machine ---------------------------------

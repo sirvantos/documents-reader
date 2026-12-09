@@ -100,7 +100,7 @@ def _amount(value: str | None) -> Decimal | None:
         return None
     try:
         return Decimal(value)
-    except InvalidOperation:
+    except InvalidOperation:  # noqa: DR302 — None means «not a number»; vat_hint tells it from a missing amount
         return None
 
 

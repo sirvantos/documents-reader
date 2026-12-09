@@ -122,7 +122,7 @@ def _date(match: re.Match[str]) -> str | None:
     number = _MONTHS[month.lower()] if not month.isdigit() else int(month)
     try:
         return date(int(match["year"]), number, int(match["day"])).isoformat()
-    except ValueError:
+    except ValueError:  # noqa: DR302 — no such calendar day: not a date, like a text without one
         return None
 
 

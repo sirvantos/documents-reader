@@ -49,6 +49,7 @@ def test_the_list_names_the_known_overrides() -> None:
         False,
     )
     assert entries["speckit-implement"][1]
+    assert entries["speckit-plan"] == ({}, True)  # lesson L-10, feature 15 T031
 
 
 def test_each_listed_override_is_in_its_skill() -> None:

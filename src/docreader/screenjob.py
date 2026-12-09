@@ -81,8 +81,8 @@ def delete_uploads(paths: Sequence[Path]) -> None:
         path.unlink(missing_ok=True)
         try:
             path.parent.rmdir()  # Gradio keeps each upload in a folder of its own (R-3)
-        except OSError:
-            pass  # not empty or already gone
+        except OSError:  # noqa: DR302 — folder not empty or already gone: nothing left to clean
+            pass
 
 
 def upload_request(uploads: Sequence[Path]) -> pipeline.ProcessRequest:

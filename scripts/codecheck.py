@@ -528,6 +528,116 @@ def check_own_data_folder_checks(ctx: Context, source: SourceFile) -> Iterable[F
             )
 
 
+# --- DR107: a model client that trusts the environment (lesson L-04) ----------------------------
+
+_ENV_CLIENTS = {
+    *(
+        f"{module}.{name}"
+        for module in ("httpx", "httpx2")
+        for name in ("Client", "AsyncClient", *_HTTP_VERBS)
+    ),
+    "openai.DefaultHttpxClient", "openai.DefaultAsyncHttpxClient",  # httpx clients underneath
+}
+_OPENAI_CLIENTS = {
+    "openai.OpenAI", "openai.AsyncOpenAI", "openai.Client", "openai.AsyncClient",
+    "openai.AzureOpenAI", "openai.AsyncAzureOpenAI",
+}
+# requests reads proxy variables with no argument to stop it: only through an exception
+_REQUESTS_CALLS = {f"requests.{name}" for name in ("Session", *_HTTP_VERBS)}
+
+
+def _keyword(node: ast.Call, name: str) -> ast.expr | None:
+    return next((k.value for k in node.keywords if k.arg == name), None)
+
+
+def _is_checked_client(value: ast.expr | None, aliases: dict[str, str]) -> bool:
+    """`http_client=` is a direct call of an httpx client (DR107 checks that call itself);
+    None, a name or a factory call cannot be seen through."""
+    return isinstance(value, ast.Call) and dotted(value.func, aliases) in _ENV_CLIENTS
+
+
+def check_trusted_environment(ctx: Context, source: SourceFile) -> Iterable[Finding]:
+    """DR107: an HTTP client that reads proxy variables and .netrc (trust_env not False), or
+    an OpenAI client that builds such a client itself (no http_client)."""
+    if source.is_test:
+        return
+    aliases = import_aliases(source.nodes)
+    for node, name in calls(source):
+        if name in _ENV_CLIENTS:
+            value = _keyword(node, "trust_env")
+            if not (isinstance(value, ast.Constant) and value.value is False):
+                yield _at(
+                    source, node, "DR107",
+                    f"{name} без trust_env=False — клиент прочитает переменные прокси и .netrc, "
+                    "запрос к модели может уйти с машины (принцип I)",
+                )
+        elif name in _OPENAI_CLIENTS and not _is_checked_client(
+            _keyword(node, "http_client"), aliases
+        ):
+            yield _at(
+                source, node, "DR107",
+                f"{name} без своего http_client — свой клиент OpenAI читает переменные прокси; "
+                "передайте вызов клиента httpx с trust_env=False прямо в http_client",
+            )
+        elif name in _REQUESTS_CALLS:
+            yield _at(
+                source, node, "DR107",
+                f"{name} читает переменные прокси — к модели ходите через httpx с "
+                "trust_env=False",
+            )
+
+
+# --- DR302: an `except` that loses the failure silently (lesson L-09) --------------------------
+
+
+_EMPTY_FACTORIES = {"set", "list", "dict", "tuple", "frozenset"}
+
+
+def _is_empty(value: ast.expr | None) -> bool:
+    """None, "", b"", (), [], {} or set() and the like; 0 and False are answers, not empties."""
+    if value is None:
+        return True
+    if isinstance(value, ast.Constant):
+        return value.value is None or value.value in ("", b"")
+    if isinstance(value, ast.Tuple | ast.List):
+        return not value.elts
+    if isinstance(value, ast.Dict):
+        return not value.keys
+    return (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id in _EMPTY_FACTORIES
+        and not value.args
+        and not value.keywords
+    )
+
+
+def _says_nothing(stmt: ast.stmt) -> bool:
+    if isinstance(stmt, ast.Pass | ast.Continue):
+        return True
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+        return stmt.value.value is Ellipsis or isinstance(stmt.value.value, str)
+    return isinstance(stmt, ast.Return) and _is_empty(stmt.value)
+
+
+def check_silent_excepts(ctx: Context, source: SourceFile) -> Iterable[Finding]:
+    """DR302: an `except` whose whole body is `pass`, `...`, a docstring, `continue` or a
+    return of nothing. The exception goes on the `except` line (its first line)."""
+    if source.is_test:
+        return
+    for node in source.nodes:
+        if (
+            isinstance(node, ast.ExceptHandler)
+            and len(node.body) == 1
+            and _says_nothing(node.body[0])
+        ):
+            yield _at(
+                source, node, "DR302",
+                "except без следа — сбой выглядит как «ничего нет»: назовите потерянное "
+                "(счётчик, причина) или поставьте исключение с причиной",
+            )
+
+
 CHECKS: list[Check] = [
     check_exception_reasons,
     check_foreign_addresses,
@@ -536,9 +646,11 @@ CHECKS: list[Check] = [
     check_secrets,
     check_writes,
     check_own_data_folder_checks,
+    check_trusted_environment,
+    check_silent_excepts,
 ]
 # an exception with such a code on the line silences it; DR104 only through writer_modules
-EXEMPTABLE = re.compile(r"DR10[12356]")
+EXEMPTABLE = re.compile(r"DR10[1235-7]|DR302")
 
 
 # --- DR201: duplicated code (research R-3, data-model section 4) -----------------------------
@@ -674,8 +786,8 @@ def scan_duplicates(sources: list[SourceFile], window: int) -> DuplicateScan:
             continue
         try:
             files.append((source, dup_tokens(source)))
-        except SyntaxError:
-            continue  # reported as DR000 by run_checks
+        except SyntaxError:  # noqa: DR302 — reported as DR000 by run_checks
+            continue
     ids: dict[str, int] = {}
     streams = [[ids.setdefault(t.symbol, len(ids)) for t in tokens] for _, tokens in files]
     starts: defaultdict[tuple[int, int, int], list[int]] = defaultdict(list)

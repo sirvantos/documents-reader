@@ -147,6 +147,7 @@ Command ends after Phase 1 design. Report branch, IMPL_PLAN path, and generated 
    - Document the contract format appropriate for the project type
    - Examples: public APIs for libraries, command schemas for CLI tools, endpoints for web services, grammars for parsers, UI contracts for applications
    - Skip if project is purely internal (build scripts, one-off tools, etc.)
+   - **Project override (documents-reader):** the contract of every new command or screen action that writes documents, stages or decisions names the lock it takes (the processing lock of `pipeline.processing_lock`, a stage row lock `stages.lock`, or none and why) and what a second command running at the same time sees («Обработка уже идёт…», exit 1); lesson L-10 of feature 15, `docs/tech-context.md` «Правила кода».
 
 3. **Create quickstart validation guide** → `quickstart.md`:
    - Document runnable validation scenarios that prove the feature works end-to-end

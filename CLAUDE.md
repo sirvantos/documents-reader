@@ -73,6 +73,12 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   `tests/recordings/` from them, no text, numbers, names or requisites in code, tests, specs or
   docs — reproduce a failure with an abstract synthetic case; throwaway data dir and
   `docreader_demo` only.
+- When a constitution exception expires (its branch is merged), the same piece of work removes
+  everything that relied only on it: scripts, their tests, `writer_modules` / `network_modules`
+  entries — not only the contracts and what was derived from them; a guard or helper another
+  feature still uses stays, and the exception's paragraph here is marked expired (lesson L-03 of
+  feature 15). Tools that write samples or recordings take only files the generators in
+  `tests/synthetic/` made (with their truth file), never any file under that folder.
 - Do not run pipeline commands against real data; the analyst does that in their
   own terminal.
 
@@ -92,6 +98,8 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
     - `speckit-clarify`: frontmatter `model: fable`; «Project override» paragraph in step 5.
     - `speckit-analyze`: frontmatter `model: fable`, `context: fork`, `background: false`.
     - `speckit-implement`: «Project override» paragraph at the step that marks tasks `[X]`.
+    - `speckit-plan`: «Project override» paragraph in Phase 1, step 2 (contracts name the lock a
+      writing command takes; lesson L-10 of feature 15).
   - Clarify answers a question itself only when the answer follows from a binding
     document (constitution, `docs/tech-context.md`, `docs/field-catalog.md`, the spec
     of an earlier feature) or from survey numbers the analyst pasted in, and records
@@ -205,8 +213,9 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   before a task is marked `[X]` (constitution «Порядок работы», «Правила кода» in
   `docs/tech-context.md`). `docker compose run --rm lint` runs both in a container.
 - `uv run python scripts/codecheck.py [--exceptions] [--duplicates]` — the project's own checks
-  (feature 15: DR101–DR106 privacy and network guards, DR201 duplicates over
-  `duplicate_tokens`, DR301 exceptions without a code or reason); part of `scripts/check.sh`;
+  (feature 15: DR101–DR107 privacy and network guards, DR201 duplicates over
+  `duplicate_tokens`, DR301 exceptions without a code or reason, DR302 an `except` that loses a
+  failure silently); part of `scripts/check.sh`;
   `--exceptions` lists every exception with its reason, `--duplicates` the duplicate pairs and
   their share. It reads only code, so its output may be sent to the agent.
 - `uv run python scripts/compare_outputs.py --snapshot FILE | --compare FILE [--repo PATH]` — the

@@ -16,6 +16,10 @@ improvising.
 Working rules:
 
 - Do only the task(s) you were given. No extra features, refactors or "future-proofing".
+- Before writing a new stage, command or script, look for the shared function that already
+  does the part you need (stage selection, stage totals, env files, model clients); do not
+  copy the neighbouring stage. A third copy is a reason to extract the common part (lesson
+  L-07 of feature 15; `scripts/codecheck.py` reports long copies as DR201).
 - If the task is a test task, write the test and confirm it fails for the right reason.
   If it is an implementation task with tests already written, make them pass.
 - Tests handed to you by the coordinating session are fixed: do not edit, weaken,
