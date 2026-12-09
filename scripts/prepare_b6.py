@@ -264,17 +264,9 @@ def pdf_box_to_image(
 ) -> tuple[float, float, float, float]:
     """`(left, bottom, right, top)` in unrotated PDF space → image pixels `(l, t, r, b)`
     of the page rendered in display orientation at `scale` pixels per point."""
-    from docreader.ocr import display_point
+    from docreader.pageimage import pixel_box
 
-    width, height = crop[2] - crop[0], crop[3] - crop[1]
-    disp_h = width if rotation in (90, 270) else height
-    xs, ys = [], []
-    for x in (bbox[0], bbox[2]):
-        for y in (bbox[1], bbox[3]):
-            dx, dy = display_point(x - crop[0], y - crop[1], rotation, width, height)
-            xs.append(dx * scale)
-            ys.append((disp_h - dy) * scale)
-    return min(xs), min(ys), max(xs), max(ys)
+    return pixel_box(bbox, crop=crop, rotation=rotation, scale=scale)
 
 
 def ink_threshold(image: Any) -> int:

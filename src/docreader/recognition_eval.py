@@ -17,9 +17,11 @@ import json
 import os
 import re
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import psycopg
 
@@ -346,12 +348,19 @@ def _read_verified_pages(
     return verified
 
 
-def _read_control(conn: psycopg.Connection, folder: Path) -> list[tuple[str, str, str]]:  # noqa: DR201 — до обзора (фича 15)
-    path = folder / "control.csv"
-    if not path.is_file():
-        return []
-    reader = csv.reader(io.StringIO(_read_text(path, "control.csv")), delimiter=";")
-    rows: list[tuple[str, str, str]] = []
+class _CsvRow(NamedTuple):
+    """One data row of a three-column review CSV: its line number and stripped cells."""
+
+    number: int
+    cells: tuple[str, str, str]
+
+
+def _csv_rows(folder: Path, name: str, columns: str) -> Iterator[_CsvRow]:
+    """Data rows of `folder/name` (header and blank rows skipped), each with three fields.
+
+    `columns` is the «a;b;c» wording of the error for a row of another length.
+    """
+    reader = csv.reader(io.StringIO(_read_text(folder / name, name)), delimiter=";")
     header_seen = False
     for row in reader:
         number = reader.line_num
@@ -362,10 +371,18 @@ def _read_control(conn: psycopg.Connection, folder: Path) -> list[tuple[str, str
             continue
         if len(row) != 3:
             raise UserError(
-                f"control.csv, строка {number}: нужно три поля «документ;строка;вид», "
-                f"найдено {len(row)}"
+                f"{name}, строка {number}: нужно три поля «{columns}», найдено {len(row)}"
             )
-        doc_id, string, kind = (cell.strip() for cell in row)
+        first, second, third = (cell.strip() for cell in row)
+        yield _CsvRow(number, (first, second, third))
+
+
+def _read_control(conn: psycopg.Connection, folder: Path) -> list[tuple[str, str, str]]:
+    path = folder / "control.csv"
+    if not path.is_file():
+        return []
+    rows: list[tuple[str, str, str]] = []
+    for number, (doc_id, string, kind) in _csv_rows(folder, "control.csv", "документ;строка;вид"):
         if not string:
             raise UserError(f"control.csv, строка {number}: пустая контрольная строка")
         if kind not in CONTROL_KINDS:
@@ -387,22 +404,10 @@ def _read_flags(conn: psycopg.Connection, folder: Path) -> list[tuple[str, int, 
     path = folder / "flags.csv"
     if not path.is_file():
         return []
-    reader = csv.reader(io.StringIO(_read_text(path, "flags.csv")), delimiter=";")
     rows: list[tuple[str, int, bool]] = []
-    header_seen = False
-    for row in reader:
-        number = reader.line_num
-        if not header_seen:
-            header_seen = True
-            continue
-        if not any(cell.strip() for cell in row):
-            continue
-        if len(row) != 3:
-            raise UserError(
-                f"flags.csv, строка {number}: нужно три поля «документ;страница;плохая», "
-                f"найдено {len(row)}"
-            )
-        doc_id, page_text, mark = (cell.strip() for cell in row)
+    for number, (doc_id, page_text, mark) in _csv_rows(
+        folder, "flags.csv", "документ;страница;плохая"
+    ):
         if mark not in _FLAG_VALUES:
             raise UserError(
                 f"flags.csv, строка {number}: значение «{mark}» не распознано "
