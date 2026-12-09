@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import asdict
@@ -16,6 +17,7 @@ from docreader import (
     asking,
     blind,
     catalog,
+    checks_eval,
     clauseview,
     db,
     decisions,
@@ -36,6 +38,7 @@ from docreader import (
     review,
     routing,
     search,
+    search_eval,
     table_answer,
     textview,
 )
@@ -54,7 +57,6 @@ from docreader.render import (
     NO_SCAN_DOCUMENTS,
     NOTHING_TO_EXTRACT,
     NOTHING_TO_INDEX,
-    parse_duration,
     process_event_json,
     render_answer_json,
     render_answer_text,
@@ -70,31 +72,6 @@ from docreader.render import (
     render_check_undo_text,
     render_clause_text,
     render_document_text,
-    render_eval_blind_pick_json,
-    render_eval_blind_pick_text,
-    render_eval_blind_report_json,
-    render_eval_blind_report_text,
-    render_eval_compare_json,
-    render_eval_compare_text,
-    render_eval_export_json,
-    render_eval_export_text,
-    render_eval_fields_json,
-    render_eval_fields_text,
-    render_eval_load_json,
-    render_eval_load_text,
-    render_eval_questions_clauses_text,
-    render_eval_questions_generate_text,
-    render_eval_questions_load_text,
-    render_eval_results_json,
-    render_eval_results_text,
-    render_eval_review_json,
-    render_eval_review_text,
-    render_eval_search_json,
-    render_eval_search_text,
-    render_eval_show_json,
-    render_eval_show_text,
-    render_eval_template_json,
-    render_eval_template_text,
     render_extract_text,
     render_fields_text,
     render_find_text,
@@ -120,7 +97,6 @@ from docreader.render import (
     render_recognize_text,
     render_review_csv,
     render_review_text,
-    render_review_time_text,
     render_route_lines,
     render_routed_json,
     render_search_text,
@@ -128,6 +104,34 @@ from docreader.render import (
     render_table_json,
     render_table_text,
     render_verify_text,
+)
+from docreader.render_eval import (
+    render_eval_blind_pick_json,
+    render_eval_blind_pick_text,
+    render_eval_blind_report_json,
+    render_eval_blind_report_text,
+    render_eval_compare_json,
+    render_eval_compare_text,
+    render_eval_export_json,
+    render_eval_export_text,
+    render_eval_fields_json,
+    render_eval_fields_text,
+    render_eval_load_json,
+    render_eval_load_text,
+    render_eval_questions_clauses_text,
+    render_eval_questions_generate_text,
+    render_eval_questions_load_text,
+    render_eval_results_json,
+    render_eval_results_text,
+    render_eval_review_json,
+    render_eval_review_text,
+    render_eval_search_json,
+    render_eval_search_text,
+    render_eval_show_json,
+    render_eval_show_text,
+    render_eval_template_json,
+    render_eval_template_text,
+    render_review_time_text,
 )
 from docreader.stages import StageRun
 from docreader.table_answer import TableOutcome
@@ -140,6 +144,31 @@ class _Parser(argparse.ArgumentParser):
         self.print_usage(sys.stderr)
         print(f"{self.prog}: ошибка: {message}", file=sys.stderr)
         raise SystemExit(1)
+
+
+_DURATION_PART = re.compile(r"[0-9]+")
+
+
+def parse_duration(text: str) -> int:
+    """Seconds from «MM:СС» or «Ч:ММ:СС»; the minutes of MM:СС are unbounded, the rest 0–59."""
+    error = ValueError(f"Время вида ММ:СС или Ч:ММ:СС, больше нуля: {text}")
+    parts = text.strip().split(":")
+    if len(parts) not in (2, 3) or not all(_DURATION_PART.fullmatch(p) for p in parts):
+        raise error
+    numbers = [int(p) for p in parts]
+    if len(numbers) == 2:
+        minutes, seconds = numbers
+        if seconds > 59:
+            raise error
+        total = minutes * 60 + seconds
+    else:
+        hours, minutes, seconds = numbers
+        if minutes > 59 or seconds > 59:
+            raise error
+        total = hours * 3600 + minutes * 60 + seconds
+    if total <= 0:
+        raise error
+    return total
 
 
 def _add_ids(parser: argparse.ArgumentParser, help_text: str) -> None:
@@ -653,7 +682,7 @@ def _cmd_check(args: argparse.Namespace, settings: Settings, conn: psycopg.Conne
     if args.ids and args.ids[0] == "report":
         if len(args.ids) > 1:
             raise UserError("check report: лишние аргументы")
-        done = evaluation.check_report(conn, settings, label=args.label or "")
+        done = checks_eval.check_report(conn, settings, label=args.label or "")
         print(render_check_report_json(done) if args.json else render_check_report_text(done))
         return 0
     if args.ids and args.ids[0] == "load":
@@ -1058,7 +1087,7 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings, conn: psycopg.Connec
         print(render_eval_fields_json(record) if args.json else render_eval_fields_text(record))
         return 0
     if args.eval_command == "search":
-        measured = evaluation.measure_search(
+        measured = search_eval.measure_search(
             conn, settings, label=args.label,
             from_file=Path(args.from_file) if args.from_file else None,
             data_dir=settings.data_dir,

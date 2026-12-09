@@ -50,6 +50,10 @@ class EvalStage(StrEnum):
     REVIEW_TIME = "review_time"
 
 
+# The two stages of the search measurement, in the order they are written and shown.
+SEARCH_STAGES: tuple[str, ...] = (EvalStage.SEARCH_PLAIN.value, EvalStage.SEARCH_RERANK.value)
+
+
 class CheckOutcome(StrEnum):
     """A pair of the rule usefulness report: in the queue or not × right or wrong (06 R-10)."""
 
@@ -273,7 +277,6 @@ _CHECK_RANK = {
     CheckOutcome.ACCEPTED_RIGHT: 0, CheckOutcome.QUEUED_WRONG: 1,
     CheckOutcome.QUEUED_RIGHT: 2, CheckOutcome.ACCEPTED_WRONG: 3,
 }
-_SEARCH = frozenset({EvalStage.SEARCH_PLAIN, EvalStage.SEARCH_RERANK})
 
 
 @dataclass(frozen=True)
@@ -339,7 +342,7 @@ def metric_numbers(data: Any) -> dict[str, float]:
 def _shown(stage: EvalStage, case: StoredCase | None) -> str:
     if case is None:
         return _MISSING
-    if stage in _SEARCH:
+    if stage in SEARCH_STAGES:
         if EXCLUDED in case.flags:
             return "вне метрик"
         return str(case.place) if case.place is not None else NOT_FOUND_PLACE
@@ -348,7 +351,7 @@ def _shown(stage: EvalStage, case: StoredCase | None) -> str:
 
 def _rank(stage: EvalStage, case: StoredCase) -> int | None:
     """The rank of a case, or None when it is outside the comparison."""
-    if stage in _SEARCH:
+    if stage in SEARCH_STAGES:
         if EXCLUDED in case.flags:
             return None
         return case.place if case.place is not None else 10**9
