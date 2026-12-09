@@ -7,7 +7,8 @@ Reads the saved reading result of each document, runs the pure rule of
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
+from typing import ClassVar
 
 import psycopg
 
@@ -15,7 +16,7 @@ from docreader import runs, stages, structure
 from docreader.config import Settings
 from docreader.errors import UserError
 from docreader.ids import format_document_id
-from docreader.stages import RunStage, SkippedDocument, Stage, State
+from docreader.stages import ParseTotals, RunStage, SkippedDocument, Stage, StageRun, State
 
 # Page flags of pages without text (research R-7): inside the main text they need a review.
 UNREAD_FLAGS = ("scan_unread", "scan_no_text", "unreadable")
@@ -34,31 +35,19 @@ class ParsedDocument:
 
 
 @dataclass
-class ParseRun:
+class ParseRun(StageRun[ParsedDocument]):
     """Result of one `parse` command (contracts/cli.md)."""
 
-    run_id: int | None = None
-    documents: list[ParsedDocument] = field(default_factory=list)
-    skipped: list[SkippedDocument] = field(default_factory=list)
-    interrupted: bool = False
+    HAS_STOPPED: ClassVar[bool] = False  # no model, so no stopped server
 
     @property
-    def totals(self) -> dict[str, int]:
+    def totals(self) -> ParseTotals:
         states = [d.state for d in self.documents]
         return {
             "parsed": sum(1 for s in states if s in (State.DONE, State.NEEDS_REVIEW)),
             "needs_review": states.count(State.NEEDS_REVIEW),
             "failed": states.count(State.FAILED),
             "skipped": len(self.skipped),
-        }
-
-    def to_json(self) -> dict:
-        return {
-            "run_id": self.run_id,
-            "documents": [asdict(d) for d in self.documents],
-            "skipped": [asdict(s) for s in self.skipped],
-            "totals": self.totals,
-            "interrupted": self.interrupted,
         }
 
 

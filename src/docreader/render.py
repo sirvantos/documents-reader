@@ -11,7 +11,7 @@ import itertools
 import json
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import PurePath
 from typing import TYPE_CHECKING
@@ -26,9 +26,10 @@ from docreader.fields import spec as field_spec
 from docreader.gold import GoldPath, LoadKind
 from docreader.quality import FLAG_NAMES, FLAG_ORDER
 from docreader.routing import RouteDecision
-from docreader.stages import STAGES, Stage, State
+from docreader.stages import STAGES, Stage, StageDoc, StageRun, State
 
 if TYPE_CHECKING:
+
     from docreader import pipeline
     from docreader.answer import Answer
     from docreader.answer_check import CheckedClaim, ShownPassage
@@ -60,6 +61,7 @@ if TYPE_CHECKING:
     from docreader.review import ReviewBuilt
     from docreader.search import Hit, SearchResult
     from docreader.table_answer import TableAnswer
+
 
 _KIND_LABELS = (
     ("text", "текст"),
@@ -895,24 +897,41 @@ def _parse_document_line(doc: ParsedDocument) -> str:
         f"разделов {doc.sections}, пунктов {doc.clauses}, "
         f"стр. {_page_text(doc.first_page)}–{_page_text(doc.last_page)}"
     )
-    if doc.reason is not None:
-        line += f" — {doc.reason}"
-    return line
+    return _with_reason(line, doc.reason)
+
+
+def _empty_run(result: StageRun[StageDoc]) -> bool:
+    """Nothing was done and nothing was skipped or stopped: the output says «nothing to do»."""
+    return not result.documents and not result.skipped and result.stopped is None
+
+
+def _with_reason(line: str, reason: str | None) -> str:
+    return line if reason is None else f"{line} — {reason}"
+
+
+def _run_text(
+    result: StageRun[StageDoc], document_line: Callable[[StageDoc], str], total: str, details: str
+) -> str:
+    """The text every stage output shares: documents, skipped ones, the stopped one, the total.
+
+    `details` is added to the total in brackets once the run has a number.
+    """
+    lines = [document_line(doc) for doc in result.documents]
+    lines += [f"{item.document_id}  пропущен           {item.reason}" for item in result.skipped]
+    if result.stopped is not None:
+        lines.append(f"Остановлено на {result.stopped.document_id}: {result.stopped.reason}")
+    lines.append(f"{total} ({details})" if result.run_id is not None else total)
+    return "\n".join(lines)
 
 
 def render_parse_text(result: ParseRun) -> str:
     """Text of `docreader parse` (contracts/cli.md); no text of the contracts."""
-    lines = [_parse_document_line(doc) for doc in result.documents]
-    lines += [f"{item.document_id}  пропущен           {item.reason}" for item in result.skipped]
     totals = result.totals
     total = (
         f"Итого: разобрано {totals['parsed']}, требует просмотра {totals['needs_review']}, "
         f"ошибок {totals['failed']}, пропущено {totals['skipped']}"
     )
-    if result.run_id is not None:
-        total += f" (запуск {result.run_id})"
-    lines.append(total)
-    return "\n".join(lines)
+    return _run_text(result, _parse_document_line, total, f"запуск {result.run_id}")
 
 
 NOTHING_TO_EXTRACT = (
@@ -941,11 +960,9 @@ def _extract_document_line(doc: ExtractedDocument) -> str:
     line = (
         f"{doc.document_id}  {word:<{_EXTRACT_STATE_WIDTH}}  "
         f"найдено {doc.found}, не найдено {doc.not_found}{not_found}, "
-        f"отклонено {doc.rejected}{rejected}"  # noqa: DR201 — до обзора (фича 15)
+        f"отклонено {doc.rejected}{rejected}"
     )
-    if doc.reason is not None:
-        line += f" — {doc.reason}"
-    return line
+    return _with_reason(line, doc.reason)
 
 
 def render_extract_text(result: ExtractRun) -> str:
@@ -953,12 +970,8 @@ def render_extract_text(result: ExtractRun) -> str:
 
     Field values and quotes are never printed: the result carries none of them.
     """
-    if not result.documents and not result.skipped and result.stopped is None:
+    if _empty_run(result):
         return NOTHING_TO_EXTRACT
-    lines = [_extract_document_line(doc) for doc in result.documents]
-    lines += [f"{item.document_id}  пропущен           {item.reason}" for item in result.skipped]
-    if result.stopped is not None:
-        lines.append(f"Остановлено на {result.stopped.document_id}: {result.stopped.reason}")
     totals = result.totals
     total = (
         f"Итого: извлечено {totals['extracted']}, требует просмотра {totals['needs_review']}, "
@@ -966,14 +979,11 @@ def render_extract_text(result: ExtractRun) -> str:
         f"полей найдено {totals['fields_found']}, не найдено {totals['fields_not_found']}, "
         f"отклонено {totals['fields_rejected']}"
     )
-    if result.run_id is not None:
-        details = (
-            f"запуск {result.run_id}, модель {result.model}, "
-            f"подсказка {result.prompt_version}"
-        )
-        total += f" ({details})"
-    lines.append(total)
-    return "\n".join(lines)
+    details = (
+        f"запуск {result.run_id}, модель {result.model}, "
+        f"подсказка {result.prompt_version}"
+    )
+    return _run_text(result, _extract_document_line, total, details)
 
 _OUTLINE_STATE_WORDS: dict[str, str] = {
     State.DONE: "готово",
@@ -1226,29 +1236,21 @@ def _index_document_line(doc: IndexedDocument) -> str:
         f"{prefix}отрывков {doc.passages}, по словам {doc.word_entries}, "
         f"по смыслу {doc.vectors}"
     )
-    if doc.reason is not None:
-        line += f" — {doc.reason}"
-    return line
+    return _with_reason(line, doc.reason)
 
 
 def render_index_text(result: IndexRun) -> str:
     """Text of `docreader index` (contracts/cli.md «docreader index»); no labels, no text."""
-    if not result.documents and not result.skipped and result.stopped is None:
+    if _empty_run(result):
         return NOTHING_TO_INDEX
-    lines = [_index_document_line(doc) for doc in result.documents]
-    lines += [f"{item.document_id}  пропущен           {item.reason}" for item in result.skipped]
-    if result.stopped is not None:
-        lines.append(f"Остановлено на {result.stopped.document_id}: {result.stopped.reason}")
     totals = result.totals
     total = (
         f"Итого: готово {totals['indexed']}, требует просмотра {totals['needs_review']}, "
         f"ошибок {totals['failed']}, пропущено {totals['skipped']}; "
         f"отрывков {totals['passages']}"
     )
-    if result.run_id is not None:
-        total += f" (запуск {result.run_id}, модель {result.model}, размерность {result.dims})"
-    lines.append(total)
-    return "\n".join(lines)
+    details = f"запуск {result.run_id}, модель {result.model}, размерность {result.dims}"
+    return _run_text(result, _index_document_line, total, details)
 
 
 _PART_NAMES = {"preamble": "преамбула", "main": "основной текст", "tail": "реквизиты"}

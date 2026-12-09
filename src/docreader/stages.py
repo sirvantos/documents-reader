@@ -8,14 +8,26 @@ the latest migration that sets them (tests/unit/test_stages.py checks it). Every
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
-from typing import LiteralString, NamedTuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Generic,
+    LiteralString,
+    NamedTuple,
+    TypedDict,
+    TypeVar,
+)
 
 import psycopg
 
 from docreader.errors import UserError
 from docreader.ids import format_document_id
+
+if TYPE_CHECKING:
+    from _typeshed import DataclassInstance
 
 
 class Stage(StrEnum):
@@ -159,6 +171,77 @@ class SkippedDocument:
 
     document_id: str
     reason: str
+
+
+@dataclass(frozen=True)
+class Stopped:
+    """The model server stopped answering on this document: the run ended there."""
+
+    document_id: str
+    reason: str
+
+
+class ParseTotals(TypedDict):
+    parsed: int
+    needs_review: int
+    failed: int
+    skipped: int
+
+
+class ExtractTotals(TypedDict):
+    extracted: int
+    needs_review: int
+    failed: int
+    skipped: int
+    fields_found: int
+    fields_not_found: int
+    fields_rejected: int
+
+
+class IndexTotals(TypedDict):
+    indexed: int
+    needs_review: int
+    failed: int
+    skipped: int
+    passages: int
+
+
+StageDoc = TypeVar("StageDoc", bound="DataclassInstance")
+
+
+@dataclass
+class StageRun(Generic[StageDoc]):
+    """What the results of `parse`, `extract` and `index` share (F-016, feature 15).
+
+    A subclass adds its own header fields (`_head`), its `totals` and its document type.
+    `stopped` is set only by the stages that use a model server (`HAS_STOPPED`).
+    """
+
+    HAS_STOPPED: ClassVar[bool] = True
+
+    run_id: int | None = None
+    documents: list[StageDoc] = field(default_factory=list)
+    skipped: list[SkippedDocument] = field(default_factory=list)
+    interrupted: bool = False
+    stopped: Stopped | None = None
+
+    @property
+    def totals(self) -> Any:
+        raise NotImplementedError
+
+    def _head(self) -> dict[str, Any]:
+        """The keys after `run_id` that are the stage's own (model, prompt version, …)."""
+        return {}
+
+    def to_json(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"run_id": self.run_id, **self._head()}
+        out["documents"] = [asdict(d) for d in self.documents]
+        out["skipped"] = [asdict(s) for s in self.skipped]
+        out["totals"] = self.totals
+        out["interrupted"] = self.interrupted
+        if self.HAS_STOPPED:
+            out["stopped"] = asdict(self.stopped) if self.stopped else None
+        return out
 
 
 def check_selection(

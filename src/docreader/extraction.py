@@ -10,7 +10,8 @@ from __future__ import annotations
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
+from typing import Any
 
 import psycopg
 
@@ -18,7 +19,17 @@ from docreader import extraction_prompt, extraction_text, llm, runs, stages, ver
 from docreader.config import Settings
 from docreader.fields import FIELD_NAMES, PROTOTYPE_FIELDS, Result
 from docreader.parsing import UNREAD_FLAGS
-from docreader.stages import RunStage, SkippedDocument, Stage, State
+from docreader.stages import (
+    ExtractTotals,
+    RunStage,
+    Stage,
+    StageRun,
+    State,
+    Stopped,
+)
+from docreader.stages import (
+    SkippedDocument as SkippedDocument,  # re-exported: callers import it from here
+)
 from docreader.verify import FieldResult
 
 
@@ -37,28 +48,15 @@ class ExtractedDocument:
     seconds: float | None  # time of the model request; None when none was sent
 
 
-@dataclass(frozen=True)
-class Stopped:
-    """The model server stopped answering on this document: the run ended there."""
-
-    document_id: str
-    reason: str
-
-
 @dataclass
-class ExtractRun:
+class ExtractRun(StageRun[ExtractedDocument]):
     """Result of one `extract` command (contracts/cli.md «docreader extract»)."""
 
-    run_id: int | None = None
     model: str | None = None
     prompt_version: str | None = None
-    documents: list[ExtractedDocument] = field(default_factory=list)
-    skipped: list[SkippedDocument] = field(default_factory=list)
-    interrupted: bool = False
-    stopped: Stopped | None = None
 
     @property
-    def totals(self) -> dict[str, int]:
+    def totals(self) -> ExtractTotals:
         states = [d.state for d in self.documents]
         return {
             "extracted": sum(1 for s in states if s in (State.DONE, State.NEEDS_REVIEW)),
@@ -70,17 +68,8 @@ class ExtractRun:
             "fields_rejected": sum(d.rejected for d in self.documents),
         }
 
-    def to_json(self) -> dict:
-        return {
-            "run_id": self.run_id,
-            "model": self.model,
-            "prompt_version": self.prompt_version,
-            "documents": [asdict(d) for d in self.documents],
-            "skipped": [asdict(s) for s in self.skipped],
-            "totals": self.totals,
-            "interrupted": self.interrupted,
-            "stopped": asdict(self.stopped) if self.stopped else None,
-        }
+    def _head(self) -> dict[str, Any]:
+        return {"model": self.model, "prompt_version": self.prompt_version}
 
 
 def _error_reason(exc: Exception) -> str:

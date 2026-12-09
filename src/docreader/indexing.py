@@ -19,14 +19,23 @@ from __future__ import annotations
 import time
 from bisect import bisect_right
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
+from typing import Any
 
 import psycopg
 
 from docreader import embedding, extraction_text, passages, runs, stages, wordforms
 from docreader.config import Settings
 from docreader.errors import ModelUnavailable
-from docreader.stages import RunStage, SkippedDocument, Stage, State
+from docreader.stages import (
+    IndexTotals,
+    RunStage,
+    SkippedDocument,
+    Stage,
+    StageRun,
+    State,
+    Stopped,
+)
 
 TRUNCATED = "отрывок длиннее предела модели"
 NO_PASSAGES = "нет отрывков"
@@ -207,29 +216,16 @@ class IndexedDocument:
     seconds: float
 
 
-@dataclass(frozen=True)
-class Stopped:
-    """The search model server stopped answering on this document: the run ended there."""
-
-    document_id: str
-    reason: str
-
-
 @dataclass
-class IndexRun:
+class IndexRun(StageRun[IndexedDocument]):
     """Result of one `index` command (contracts/cli.md «docreader index»)."""
 
-    run_id: int | None = None
     model: str | None = None
     served_model: str | None = None
     dims: int | None = None
-    documents: list[IndexedDocument] = field(default_factory=list)
-    skipped: list[SkippedDocument] = field(default_factory=list)
-    interrupted: bool = False
-    stopped: Stopped | None = None
 
     @property
-    def totals(self) -> dict[str, int]:
+    def totals(self) -> IndexTotals:
         states = [d.state for d in self.documents]
         return {
             "indexed": states.count(State.DONE),
@@ -239,18 +235,8 @@ class IndexRun:
             "passages": sum(d.passages for d in self.documents),
         }
 
-    def to_json(self) -> dict:
-        return {
-            "run_id": self.run_id,
-            "model": self.model,
-            "served_model": self.served_model,
-            "dims": self.dims,
-            "documents": [asdict(d) for d in self.documents],
-            "skipped": [asdict(s) for s in self.skipped],
-            "totals": self.totals,
-            "interrupted": self.interrupted,
-            "stopped": asdict(self.stopped) if self.stopped else None,
-        }
+    def _head(self) -> dict[str, Any]:
+        return {"model": self.model, "served_model": self.served_model, "dims": self.dims}
 
 
 def _error_reason(exc: Exception) -> str:

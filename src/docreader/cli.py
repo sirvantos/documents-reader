@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import psycopg
 
@@ -128,6 +129,7 @@ from docreader.render import (
     render_table_text,
     render_verify_text,
 )
+from docreader.stages import StageRun
 from docreader.table_answer import TableOutcome
 
 
@@ -597,24 +599,36 @@ NOTHING_TO_PARSE = (
 )
 
 
-def _cmd_parse(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:  # noqa: DR201 — до обзора (фича 15)
+def _print_stage_run(
+    args: argparse.Namespace,
+    result: StageRun[Any],
+    nothing: str,
+    render_text: Callable[[Any], str],
+) -> int:
+    """The output and exit code the three stage commands share (F-016)."""
+    if result.run_id is None and not result.documents and not result.skipped:
+        print(nothing)
+        return 0
+    if args.json:
+        print(json.dumps(result.to_json(), ensure_ascii=False, indent=2))
+    else:
+        print(render_text(result))
+    if result.interrupted:
+        print("Прервано", file=sys.stderr)
+        return 130
+    if result.stopped is not None:
+        return 2
+    return 0
+
+
+def _cmd_parse(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
     if args.all and args.ids:
         raise UserError("Нельзя указать --all вместе с идентификаторами")
     seqs = [parse_document_id(i) for i in args.ids] or None
     result = parsing.parse_documents(
         conn, settings, seqs, all_documents=args.all, label=args.label
     )
-    if result.run_id is None and not result.documents and not result.skipped:
-        print(NOTHING_TO_PARSE)
-        return 0
-    if args.json:
-        print(json.dumps(result.to_json(), ensure_ascii=False, indent=2))
-    else:
-        print(render_parse_text(result))
-    if result.interrupted:
-        print("Прервано", file=sys.stderr)
-        return 130
-    return 0  # noqa: DR201 — до обзора (фича 15)
+    return _print_stage_run(args, result, NOTHING_TO_PARSE, render_parse_text)
 
 
 def _cmd_extract(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
@@ -624,21 +638,7 @@ def _cmd_extract(args: argparse.Namespace, settings: Settings, conn: psycopg.Con
     result = extraction.extract_documents(
         conn, settings, seqs, all_documents=args.all, label=args.label
     )
-    if result.run_id is None and not result.documents and not result.skipped:
-        print(NOTHING_TO_EXTRACT)
-        return 0
-    if args.json:
-        print(json.dumps(result.to_json(), ensure_ascii=False, indent=2))
-    else:
-        print(render_extract_text(result))
-    if result.interrupted:
-        print("Прервано", file=sys.stderr)
-        return 130
-    if result.stopped is not None:
-        return 2
-    return 0
-
-
+    return _print_stage_run(args, result, NOTHING_TO_EXTRACT, render_extract_text)
 
 
 def _cmd_check(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
@@ -695,19 +695,7 @@ def _cmd_index(args: argparse.Namespace, settings: Settings, conn: psycopg.Conne
     result = indexing.index_documents(
         conn, settings, seqs, all_documents=args.all, label=args.label
     )
-    if result.run_id is None and not result.documents and not result.skipped:
-        print(NOTHING_TO_INDEX)
-        return 0
-    if args.json:
-        print(json.dumps(result.to_json(), ensure_ascii=False, indent=2))
-    else:
-        print(render_index_text(result))
-    if result.interrupted:
-        print("Прервано", file=sys.stderr)
-        return 130
-    if result.stopped is not None:
-        return 2
-    return 0
+    return _print_stage_run(args, result, NOTHING_TO_INDEX, render_index_text)
 
 
 NOTHING_TO_RECOGNIZE = (
