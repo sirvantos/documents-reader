@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from docreader import render, routing
+from docreader import routing
 from docreader.errors import UserError
 from docreader.routing import ROUTING_VERSION, RouteDecision, manual_route
 
@@ -65,12 +65,12 @@ def test_choose_route_never_manual(question: str) -> None:
 @pytest.mark.parametrize("route", ["table", "text"])
 def test_notes_of_a_manual_route(route: str) -> None:
     decision = manual_route(route, COUNT, None)
-    assert render.route_notes(
+    assert routing.route_notes(
         decision, passages=None, include_unreviewed=False, table_outcome="answered"
     ) == []
     if route == "table":
         for outcome in ("refused", "clarify", "unsupported"):
-            assert render.route_notes(
+            assert routing.route_notes(
                 decision, passages=None, include_unreviewed=False, table_outcome=outcome
             ) == ["table_no_answer"]
 

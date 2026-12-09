@@ -27,6 +27,11 @@ KIND_TEXT = "text"
 KIND_SCAN = "scan"
 KIND_SCAN_WITH_TEXT = "scan_with_text"
 KINDS = (KIND_TEXT, KIND_SCAN, KIND_SCAN_WITH_TEXT)
+KIND_LABELS = {
+    KIND_TEXT: "готовый текст",
+    KIND_SCAN: "скан",
+    KIND_SCAN_WITH_TEXT: "скан со встроенным текстом",
+}
 
 REASONS = {
     "encrypted": "защищён паролем",

@@ -10,9 +10,99 @@ from __future__ import annotations
 
 import html
 import json
+import secrets
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
+import psycopg
+
+from docreader.config import Settings, inside_data_dir
+from docreader.errors import UserError
 from docreader.gold import REVIEW_FORMAT
+from docreader.pageimage import DPI, line_boxes, quote_lines, render_page
+from docreader.pdfpages import open_pdf
+
+MAX_IMAGES = 3  # pages of one quote shown on a card
+
+
+@dataclass(frozen=True)
+class Shown:
+    """A value shown on a card with its quote (feature 05 or the rules)."""
+
+    value: str
+    normalized: str
+    clause: str | None
+    quote: str
+    quote_start: int
+    quote_end: int
+    pages: tuple[int, ...]
+
+
+class PageImages:
+    """PNG files of one build: one per (document, page, marked lines), rendered once."""
+
+    def __init__(self, conn: psycopg.Connection, settings: Settings, folder: Path) -> None:
+        self._conn = conn
+        self._originals = settings.originals_dir
+        self._folder = folder
+        self._pdf: Any = None
+        self._doc = ""
+        self._names: dict[tuple[str, int, tuple[int, ...]], str] = {}
+
+    def open(self, doc: str) -> None:
+        self.close()
+        row = self._conn.execute("SELECT sha256 FROM document WHERE id = %s", (doc,)).fetchone()
+        path = self._originals / f"{row[0] if row else ''}.pdf"
+        if not path.is_file():
+            raise UserError(f"Оригинал документа {doc} не найден в папке данных")
+        self._pdf = open_pdf(path)
+        self._doc = doc
+
+    def close(self) -> None:
+        if self._pdf is not None:
+            self._pdf.close()
+            self._pdf = None
+
+    def page(self, page: int, indexes: Sequence[int] = ()) -> str:
+        key = (self._doc, page, tuple(sorted(set(indexes))))
+        name = self._names.get(key)
+        if name is None:
+            name = f"{self._doc}-p{page}-{len(self._names)}.png"
+            rotation, boxes = line_boxes(self._conn, self._doc, page, key[2])
+            render_page(self._pdf, page, rotation, boxes, self._folder / name, dpi=DPI)
+            self._names[key] = name
+        return name
+
+    def of_quote(self, shown: Shown) -> list[str]:
+        lines = quote_lines(self._conn, self._doc, shown.quote_start, shown.quote_end)
+        if not lines:
+            lines = {p: [] for p in shown.pages[:1]} or {1: []}
+        return [self.page(p, idx) for p, idx in sorted(lines.items())[:MAX_IMAGES]]
+
+
+def new_build(
+    settings: Settings, out_dir: Path | None, *, parent: str = "eval", prefix: str = "review"
+) -> tuple[str, Path]:
+    """A build id and its folder: `--out` inside the data dir, else `<parent>/<prefix>-<build>`."""
+    if out_dir is not None:
+        try:
+            folder = inside_data_dir(out_dir, settings.data_dir)
+        except UserError:
+            raise UserError(
+                "Папка --out должна лежать внутри папки данных (DOCREADER_DATA_DIR): "
+                "значения договоров не выносятся из неё"
+            ) from None
+        if folder.exists():
+            raise UserError(f"Папка {folder.name} уже есть — укажите новую, поверх не пишу")
+        return f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}", folder
+    while True:
+        build = f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+        default = settings.data_dir / parent / f"{prefix}-{build}"
+        if not default.exists():
+            return build, default
 
 
 def _embed(data: Any) -> str:

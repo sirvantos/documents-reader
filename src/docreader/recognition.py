@@ -34,9 +34,8 @@ from docreader.ocr import (
     render_page,
     result_sha256,
 )
-from docreader.pdfpages import KIND_SCAN, PdfOpenError, open_pdf
+from docreader.pdfpages import KIND_LABELS, KIND_SCAN, PdfOpenError, open_pdf
 from docreader.quality import recognition_flags
-from docreader.render import KIND_LABELS
 from docreader.stages import Stage, State
 
 READING_RESET_REASON = "распознанный текст изменён"

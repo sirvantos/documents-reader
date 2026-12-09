@@ -49,7 +49,7 @@ def test_every_screen_note_code_has_screen_words() -> None:
 def test_route_view_of_cues() -> None:
     q = "Сколько договоров? И какие штрафы?"
     decision = routing.choose_route(q)
-    notes = render.route_notes(decision, passages=None, include_unreviewed=False,
+    notes = routing.route_notes(decision, passages=None, include_unreviewed=False,
                                table_outcome="answered")
     got = routeview.build_route_view(decision, notes, [])
     assert got.line == render.route_line(decision)

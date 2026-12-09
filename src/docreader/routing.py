@@ -216,3 +216,32 @@ def manual_route(route: str, question: str, document: str | None) -> RouteDecisi
         route, "manual", None, doc, "parameter" if doc else None, False,
         counting_cue(question), False,
     )
+
+
+_TABLE_NO_ANSWER = ("refused", "clarify", "unsupported")
+
+
+def route_notes(
+    decision: RouteDecision,
+    *,
+    passages: int | None,
+    include_unreviewed: bool,
+    table_outcome: str | None,
+) -> list[str]:
+    """Note codes of a routed question, in the fixed order (tests/unit/test_routing_render.py)."""
+    notes: list[str] = []
+    if decision.second_part:
+        notes.append("second_part")
+    if decision.method == "default":
+        notes.append("default_route")
+    if decision.method == "document" and decision.counting_cue is not None:
+        notes.append("not_a_count")
+    if decision.several_documents:
+        notes.append("several_documents")
+    if decision.route == "table" and passages is not None:
+        notes.append("passages_ignored")
+    if decision.route == "text" and include_unreviewed:
+        notes.append("include_unreviewed_ignored")
+    if decision.route == "table" and table_outcome in _TABLE_NO_ANSWER:
+        notes.append("table_no_answer")
+    return notes

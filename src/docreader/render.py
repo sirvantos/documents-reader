@@ -16,29 +16,28 @@ from datetime import datetime
 from pathlib import PurePath
 from typing import TYPE_CHECKING
 
-from docreader import numwords
+from docreader import numwords, pipeline
 from docreader import table_query as tq
 from docreader.answer_check import AnswerOutcome, ClaimStatus
-from docreader.check_queue import CheckLoadReport, QueueBuilt
-from docreader.checks import CHECKS_VERSION, CellState, CheckReport, CheckSummary, FieldStatus
-from docreader.evaluation import CheckReportRecord
+from docreader.checks import CHECKS_VERSION, CellState, FieldStatus
 from docreader.fields import Result
 from docreader.fields import spec as field_spec
 from docreader.gold import GoldPath, LoadKind
+from docreader.pdfpages import KIND_LABELS
 from docreader.quality import FLAG_NAMES, FLAG_ORDER
-from docreader.routing import RouteDecision
-from docreader.stages import STAGES, Stage, StageDoc, StageRun, State
+from docreader.stages import STAGES, Stage, State
 
 if TYPE_CHECKING:
-
-    from docreader import pipeline
     from docreader.answer import Answer
     from docreader.answer_check import CheckedClaim, ShownPassage
     from docreader.blind import BlindReport
     from docreader.blind import PickReport as BlindPickReport
+    from docreader.check_queue import CheckLoadReport, QueueBuilt
+    from docreader.checks import CheckReport, CheckSummary
     from docreader.clauseview import ClauseView, Outline, OutlineRecord
     from docreader.decisions import UndoResult
     from docreader.evaluation import (
+        CheckReportRecord,
         CompareReport,
         ExportReport,
         FieldsRecord,
@@ -60,7 +59,9 @@ if TYPE_CHECKING:
         QuestionsReport,
     )
     from docreader.review import ReviewBuilt
+    from docreader.routing import RouteDecision
     from docreader.search import Hit, SearchResult
+    from docreader.stages import StageDoc, StageRun
     from docreader.table_answer import TableAnswer
 
 
@@ -236,11 +237,6 @@ STATE_LABELS: dict[str, str] = {
     State.DONE: "готово",
     State.NEEDS_REVIEW: "требует просмотра",
     State.FAILED: "ошибка",
-}
-KIND_LABELS = {
-    "text": "готовый текст",
-    "scan": "скан",
-    "scan_with_text": "скан со встроенным текстом",
 }
 _STAGE_NAMES = {
     Stage.RECOGNITION: "Распознавание",
@@ -2405,35 +2401,6 @@ _ROUTE_NOTE_TEXT = {
     "include_unreviewed_ignored": "--include-unreviewed не применён: маршрут «текст»",
     "table_no_answer": "По тексту — docreader ask без --auto",
 }
-_TABLE_NO_ANSWER = ("refused", "clarify", "unsupported")
-
-
-def route_notes(
-    decision: RouteDecision,
-    *,
-    passages: int | None,
-    include_unreviewed: bool,
-    table_outcome: str | None,
-) -> list[str]:
-    """Note codes of a routed question, in the fixed order (tests/unit/test_routing_render.py)."""
-    notes: list[str] = []
-    if decision.second_part:
-        notes.append("second_part")
-    if decision.method == "default":
-        notes.append("default_route")
-    if decision.method == "document" and decision.counting_cue is not None:
-        notes.append("not_a_count")
-    if decision.several_documents:
-        notes.append("several_documents")
-    if decision.route == "table" and passages is not None:
-        notes.append("passages_ignored")
-    if decision.route == "text" and include_unreviewed:
-        notes.append("include_unreviewed_ignored")
-    if decision.route == "table" and table_outcome in _TABLE_NO_ANSWER:
-        notes.append("table_no_answer")
-    return notes
-
-
 def _route_basis(decision: RouteDecision) -> str:
     if decision.method == "document":
         source = "из вопроса" if decision.document_source == "question" else "из параметра"
@@ -2483,7 +2450,6 @@ _PROCESS_TABLE_HEADER = ["ID", *_LIST_HEADER[6:]]
 
 def render_process_progress(event: pipeline.ProcessEvent) -> str | None:
     """One progress line of a `process` event; `None` when the event prints nothing."""
-    from docreader import pipeline  # lazy: pipeline imports stage modules that import render
     if isinstance(event, pipeline.IntakeDone):
         return (
             f"Приём: добавлено {event.added}, уже было {event.existing}, "
@@ -2582,7 +2548,6 @@ def _process_tail(result: pipeline.ProcessResult) -> list[str]:
 
 def render_process_summary(result: pipeline.ProcessResult) -> str:
     """The summary `process` prints to stdout."""
-    from docreader import pipeline  # lazy: pipeline imports stage modules that import render
     lines: list[str] = []
     if result.outcome is pipeline.Outcome.SERVICES_UNAVAILABLE:
         lines.append("Нельзя начать: недоступны службы")
@@ -2645,7 +2610,6 @@ def _services_json(event: pipeline.ServicesChecked) -> dict:
 
 def process_event_json(event: pipeline.ProcessEvent | pipeline.ProcessResult) -> str:
     """One JSON object on one line: a progress event or, last, the `summary`."""
-    from docreader import pipeline  # lazy: pipeline imports stage modules that import render
     body: dict
     if isinstance(event, pipeline.IntakeDone):
         body = {"event": "intake_done", **_intake_json(event)}

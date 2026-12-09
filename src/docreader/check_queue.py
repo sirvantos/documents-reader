@@ -37,8 +37,7 @@ from docreader.decisions import (
 )
 from docreader.errors import UserError
 from docreader.ids import format_document_id, parse_document_id
-from docreader.review import PageImages, Shown, new_build
-from docreader.review_page import render_html
+from docreader.review_page import PageImages, Shown, new_build, render_html
 
 ANSWERS_FORMAT = "docreader-check-review/1"
 CARDS_FORMAT = "docreader-check-cards/1"

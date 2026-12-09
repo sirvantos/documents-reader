@@ -34,7 +34,7 @@ def test_route_line_is_the_first_line(question: str, document: str | None) -> No
     if document and "D-0" in question:
         return  # two contracts: UserError, covered by test_routing.py
     decision = routing.choose_route(question, document)
-    notes = render.route_notes(decision, passages=None, include_unreviewed=False,
+    notes = routing.route_notes(decision, passages=None, include_unreviewed=False,
                                table_outcome=None)
     assert render.route_line(decision) == render.render_route_lines(decision, notes)[0]
 

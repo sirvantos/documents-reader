@@ -226,7 +226,11 @@ def current_value(
 def _shown(state: str | None, texts: Sequence[str] | None) -> str:
     if state is None:
         return ""
-    return "отсутствует" if state == GoldState.ABSENT.value else " || ".join(texts or ())
+    return (
+        evaluation.ABSENT_WORD
+        if state == GoldState.ABSENT.value
+        else evaluation.GOLD_SEPARATOR.join(texts or ())
+    )
 
 
 def blind_report(conn: psycopg.Connection, data_dir: Path, label: str) -> BlindReport:

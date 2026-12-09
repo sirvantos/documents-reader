@@ -54,7 +54,7 @@ SECOND_TEXT = "! Вторая часть вопроса не выполнена 
 def notes(question: str, document: str | None = None, *, passages: int | None = None,
           include_unreviewed: bool = False, table_outcome: str | None = None) -> list[str]:
     decision = routing.choose_route(question, document)
-    return render.route_notes(decision, passages=passages,
+    return routing.route_notes(decision, passages=passages,
                               include_unreviewed=include_unreviewed,
                               table_outcome=table_outcome)
 
