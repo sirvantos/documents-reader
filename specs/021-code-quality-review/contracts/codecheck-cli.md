@@ -51,11 +51,11 @@ src/docreader/bar.py:7:20: DR301 исключение без причины: # n
 | DR101 адрес не на этой машине | src, scripts, tests | `# noqa: DR101 — причина` |
 | DR102 сетевой клиент вне `network_modules` | src, scripts, tests | модуль в `network_modules` или `# noqa` |
 | DR103 программа, отправляющая данные с машины | src, scripts, tests | `# noqa: DR103 — причина` |
-| DR104 запись в файлы вне `writer_modules` | src | модуль в `writer_modules` |
+| DR104 запись в файлы вне `writer_modules` | src, scripts | модуль в `writer_modules` |
 | DR105 своя проверка «внутри папки данных» вне `config.inside_data_dir` | src, scripts | `# noqa: DR105 — причина` |
 | DR106 закрытый ключ или токен | src, scripts, tests | `# noqa: DR106 — причина` |
 | DR201 повтор не короче порога | src, scripts | `# noqa: DR201 — причина` на строке фрагмента |
-| DR301 исключение без причины | src, scripts; в tests — для S105–S107 и DR-кодов | — |
+| DR301 исключение без причины | src, scripts; в tests — для S105–S107 и DR-кодов; `pyproject.toml` — коды `S` в `ignore` и `per-file-ignores` ruff без комментария-причины | — |
 
 ## Шаг в обычной проверке кода
 
