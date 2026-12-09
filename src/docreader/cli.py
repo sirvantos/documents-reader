@@ -16,7 +16,6 @@ from docreader import (
     answer,
     asking,
     blind,
-    catalog,
     checks_eval,
     clauseview,
     db,
@@ -47,7 +46,6 @@ from docreader.check_queue import build_queue, load_answers
 from docreader.checks import run_checks, summarize
 from docreader.config import Settings, inside_data_dir, load_settings, relative_label
 from docreader.errors import DocreaderError, EnvironmentProblem, UserError
-from docreader.gold import GoldFileError
 from docreader.ids import format_document_id, parse_clause_id, parse_document_id
 from docreader.intake import run_intake
 from docreader.render import (
@@ -1060,18 +1058,6 @@ def _cmd_recognize_eval(
     return 0
 
 
-def _review_build(data: bytes) -> str:
-    """The build id of a review answers file (its cards are found by this id)."""
-    try:
-        doc = json.loads(data.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise GoldFileError("файл ответов не читается: это не JSON в кодировке UTF-8") from None
-    build = doc.get("build") if isinstance(doc, dict) else None
-    if not isinstance(build, str) or not build:
-        raise GoldFileError("в файле ответов нет поля build: сохраните ответы со страницы проверки")
-    return build
-
-
 def _cmd_eval(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
     if args.eval_command == "review":
         built = review.build_review(
@@ -1099,27 +1085,7 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings, conn: psycopg.Connec
         return handler(args, settings, conn)
     if args.eval_command != "load":  # no subcommand given
         raise UserError("укажите команду группы eval, например: docreader eval load ФАЙЛ")
-    path = Path(args.file)
-    suffix = path.suffix.lower()
-    if suffix not in {".csv", ".json"}:
-        raise UserError("ожидается файл .csv (шаблон) или .json (ответы страницы проверки)")
-    try:
-        data = path.read_bytes()
-    except OSError:
-        raise UserError(f"файл не читается: {path}") from None
-    if suffix == ".csv":
-        registry = {row[0] for row in conn.execute("SELECT id FROM document").fetchall()}
-        parsed = gold.parse_template(data, registry)
-    else:
-        cards = gold.find_build_cards(settings.data_dir, _review_build(data))
-        parsed = gold.parse_review_answers(data, cards)
-    report = gold.load(
-        conn,
-        parsed,
-        file_name=relative_label(path, settings.data_dir),
-        file_bytes=data,
-        yes=args.yes,
-    )
+    parsed, report = gold.load_file(conn, settings.data_dir, Path(args.file), yes=args.yes)
     if args.json:
         print(render_eval_load_json(parsed, report))
     else:
@@ -1130,29 +1096,15 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings, conn: psycopg.Connec
 def _cmd_eval_template(
     args: argparse.Namespace, settings: Settings, conn: psycopg.Connection
 ) -> int:
-    registry = [r[0] for r in conn.execute("SELECT id FROM document ORDER BY id").fetchall()]
-    if args.documents:
-        wanted = [format_document_id(parse_document_id(d)) for d in args.documents]
-        unknown = [d for d in wanted if d not in registry]
-        if unknown:
-            raise UserError(f"Документа нет в реестре: {', '.join(unknown)}")
-        documents = sorted(set(wanted))
-    else:
-        documents = registry
-    fields = {
-        "prototype": catalog.PROTOTYPE, "queue1": catalog.QUEUE1,
-        "all": catalog.PROTOTYPE + tuple(f for f in catalog.CATALOG if f not in catalog.PROTOTYPE),
-    }[args.fields]
-    path = evaluation.new_file_path(
-        settings.data_dir, Path(args.out) if args.out else None, "template"
+    written = gold.write_template_file(
+        conn, settings.data_dir, Path(args.out) if args.out else None,
+        args.documents or None, args.fields,
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(gold.write_template(fields, documents))
-    label = relative_label(path, settings.data_dir)
+    label = relative_label(written.path, settings.data_dir)
     if args.json:
-        print(render_eval_template_json(label, len(documents), len(fields)))
+        print(render_eval_template_json(label, written.documents, written.fields))
     else:
-        print(render_eval_template_text(label, len(documents), len(fields), args.fields))
+        print(render_eval_template_text(label, written.documents, written.fields, args.fields))
     return 0
 
 
@@ -1175,18 +1127,7 @@ def _cmd_eval_blind(
         raise UserError(
             "укажите команду: docreader eval blind pick, eval blind load ФАЙЛ или eval blind report"
         )
-    path = Path(args.file)
-    if path.suffix.lower() != ".csv":
-        raise UserError("ожидается заполненный шаблон .csv")
-    try:
-        data = path.read_bytes()
-    except OSError:
-        raise UserError(f"файл не читается: {path}") from None
-    parsed = blind.parse_blind_file(conn, data)
-    loaded = gold.load(
-        conn, parsed, file_name=relative_label(path, settings.data_dir), file_bytes=data,
-        yes=args.yes,
-    )
+    parsed, loaded = blind.load_file(conn, settings.data_dir, Path(args.file), yes=args.yes)
     print(render_eval_load_json(parsed, loaded) if args.json
           else render_eval_load_text(parsed, loaded))
     return 1 if loaded.needs_confirmation else 0

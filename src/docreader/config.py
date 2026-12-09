@@ -13,7 +13,7 @@ import re
 import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -297,6 +297,32 @@ def inside_data_dir(path: Path, data_dir: Path, *, allow_root: bool = False) -> 
     if root not in resolved.parents:
         raise UserError(f"Путь {resolved} вне папки данных {root} — укажите путь внутри неё")
     return resolved
+
+
+def new_file_path(
+    data_dir: Path, out: Path | None, name: str, now: datetime | None = None
+) -> Path:
+    """Where a new CSV goes: `--out` inside the data folder, else `eval/<name>-<time>.csv`.
+    Never over an existing file: an explicit `--out` that exists is refused, a generated
+    name gets a counter."""
+    if out is not None:
+        try:
+            inside_data_dir(out, data_dir, allow_root=True)
+        except UserError:
+            raise UserError(
+                "Файл можно записать только в папку данных (DOCREADER_DATA_DIR): "
+                "значения договоров не выносятся из неё"
+            ) from None
+        if out.exists():
+            raise UserError(f"Файл {out.name} уже есть — укажите другой путь, поверх не пишу")
+        return out
+    stamp = f"{now or datetime.now():%Y%m%d-%H%M%S}"
+    path = data_dir / "eval" / f"{name}-{stamp}.csv"
+    counter = 1
+    while path.exists():
+        counter += 1
+        path = data_dir / "eval" / f"{name}-{stamp}-{counter}.csv"
+    return path
 
 
 def relative_label(path: Path, data_dir: Path) -> str:

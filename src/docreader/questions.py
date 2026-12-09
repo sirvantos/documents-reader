@@ -17,9 +17,8 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import psycopg
-from psycopg.types.json import Jsonb
 
-from docreader import catalog, textnorm
+from docreader import catalog, gold, registry, textnorm
 from docreader.config import inside_data_dir, relative_label
 from docreader.errors import UserError
 from docreader.ids import format_clause_id, format_document_id, parse_clause_id, parse_document_id
@@ -396,7 +395,7 @@ def load_questions(
             parsed_files.append((path, raw, parse_question_file(raw.decode("utf-8"))))
         except (ValueError, UnicodeDecodeError) as exc:
             raise UserError(f"Файл {path.name}: {exc}") from None
-    documents = {r[0] for r in conn.execute("SELECT id FROM document").fetchall()}
+    documents = set(registry.document_ids(conn))
     clauses = {(r[0], r[1]) for r in conn.execute("SELECT document_id, key FROM clause")}
     results: list[FileLoad] = []
     conflicts: list[Conflict] = []
@@ -410,12 +409,10 @@ def load_questions(
             replaced = conn.execute(
                 "DELETE FROM gold_question WHERE source_file = %s", (name,)
             ).rowcount
-            load_id = conn.execute(
-                "INSERT INTO gold_load (kind, file_name, file_sha256, gold_sha256, counts) "
-                "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-                ("questions", name, hashlib.sha256(raw).hexdigest(), "0" * 64,
-                 Jsonb({"loaded": len(good), "replaced": replaced, "errors": len(errors)})),
-            ).fetchone()[0]  # type: ignore[index]  # RETURNING gives one row
+            load_id = gold.start_load(
+                conn, kind="questions", file_name=name, file_bytes=raw,
+                counts={"loaded": len(good), "replaced": replaced, "errors": len(errors)},
+            )
             for q in good:
                 key = q.key
                 old = conn.execute(
@@ -438,8 +435,7 @@ def load_questions(
                     (key, q.document_id, q.text, q.kind.value, q.has_answer, q.false_premise,
                      list(q.expected), list(q.clause_keys), file_origin.value, name, load_id),
                 )
-            conn.execute("UPDATE gold_load SET gold_sha256 = %s WHERE id = %s",
-                         (current_sha256(conn), load_id))
+            gold.finish_load(conn, load_id, current_sha256(conn))
         results.append(FileLoad(name, len(good), replaced, errors))
     comp = composition(conn)
     return QuestionsReport(results, comp, composition_warnings(comp), conflicts,

@@ -238,9 +238,9 @@ def extract_documents(
         "served_model": served,
     }
     run_id = runs.start_run(conn, RunStage.EXTRACTION, run_settings, label)
-    conn.execute(
-        "UPDATE run SET model = %s, prompt_version = %s WHERE id = %s",
-        (settings.extraction.model, extraction_prompt.PROMPT_VERSION, run_id),
+    runs.set_run_details(
+        conn, run_id, model=settings.extraction.model,
+        prompt_version=extraction_prompt.PROMPT_VERSION,
     )
     result.run_id = run_id
     result.model = settings.extraction.model

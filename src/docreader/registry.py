@@ -31,6 +31,11 @@ def find_document(conn: psycopg.Connection, seq: int) -> dict | None:
         return cur.execute("SELECT * FROM document WHERE seq = %s", (seq,)).fetchone()
 
 
+def document_ids(conn: psycopg.Connection) -> list[str]:
+    """The registry numbers (`D-0001`, …) in registry order."""
+    return [row[0] for row in conn.execute("SELECT id FROM document ORDER BY seq").fetchall()]
+
+
 def _require_documents(conn: psycopg.Connection, seqs: Sequence[int]) -> list[str]:
     ids = []
     for seq in seqs:

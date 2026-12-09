@@ -364,7 +364,7 @@ def index_documents(
         "dims": info.dims,
     }
     run_id = runs.start_run(conn, RunStage.INDEXING, run_settings, label)
-    conn.execute("UPDATE run SET model = %s WHERE id = %s", (settings.embedding.model, run_id))
+    runs.set_run_details(conn, run_id, model=settings.embedding.model)
     result.run_id = run_id
     result.model = settings.embedding.model
     result.served_model = info.served_model

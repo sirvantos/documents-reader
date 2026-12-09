@@ -496,13 +496,9 @@ class _Run:
         if self.engine is None:
             self.engine = self.factory(self.settings.recognition, self.settings.data_dir)
             self.run_settings["recognition"]["engine_version"] = self.engine.version
-            self.conn.execute(
-                "UPDATE run SET model = %s, settings = %s WHERE id = %s",
-                (
-                    f"{self.engine.name} {self.engine.version}",
-                    Jsonb(self.run_settings),
-                    self.run_id,
-                ),
+            runs.set_run_details(
+                self.conn, self.run_id,
+                model=f"{self.engine.name} {self.engine.version}", settings=self.run_settings,
             )
         return self.engine
 

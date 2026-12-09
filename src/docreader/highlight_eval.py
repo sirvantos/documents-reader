@@ -18,7 +18,7 @@ from pathlib import Path
 
 import psycopg
 
-from docreader import evaluation, numwords
+from docreader import evaluation, numwords, registry
 from docreader.config import Settings, relative_label
 from docreader.errors import UserError
 from docreader.outcomes import EvalStage
@@ -116,7 +116,7 @@ def load(
             "SELECT document_id, text_sha256 FROM document_text"
         ).fetchall()
     }
-    known = {d for (d,) in conn.execute("SELECT id FROM document").fetchall()}
+    known = set(registry.document_ids(conn))
     seen: set[tuple[str, str]] = set()
     cases: list[evaluation.CaseRow] = []
     for line_no, row in enumerate(reader, start=2):

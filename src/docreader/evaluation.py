@@ -27,10 +27,11 @@ from docreader import (
     catalog,
     outcomes,
     questions,
+    registry,
     review,
     rules,
 )
-from docreader.config import Settings, inside_data_dir, relative_label
+from docreader.config import Settings, new_file_path, relative_label
 from docreader.errors import UserError
 from docreader.fields import FIELD_NAMES
 from docreader.gold import REVIEW_PATHS, GoldState, current_sha256
@@ -428,7 +429,7 @@ def compare_fields(
         )
     fields = _fields_of(field_set, {name for _, name in gold})
     names = [f.name for f in fields]
-    documents = [d for (d,) in conn.execute("SELECT id FROM document ORDER BY id").fetchall()]
+    documents = registry.document_ids(conn)
 
     shown: dict[tuple[str, str], Shown] = {}
     if from_file is not None:
@@ -509,35 +510,6 @@ def compare_fields(
         provenance=provenance, review_file=review_file[0], gold_version=gold_version,
         reviewed_share=share, blind=blind,
     )
-
-
-# --- files in the data folder -----------------------------------------------------------------
-
-
-def new_file_path(
-    data_dir: Path, out: Path | None, name: str, now: datetime | None = None
-) -> Path:
-    """Where a new CSV goes: `--out` inside the data folder, else `eval/<name>-<time>.csv`.
-    Never over an existing file: an explicit `--out` that exists is refused, a generated
-    name gets a counter."""
-    if out is not None:
-        try:
-            inside_data_dir(out, data_dir, allow_root=True)
-        except UserError:
-            raise UserError(
-                "Файл можно записать только в папку данных (DOCREADER_DATA_DIR): "
-                "значения договоров не выносятся из неё"
-            ) from None
-        if out.exists():
-            raise UserError(f"Файл {out.name} уже есть — укажите другой путь, поверх не пишу")
-        return out
-    stamp = f"{now or datetime.now():%Y%m%d-%H%M%S}"
-    path = data_dir / "eval" / f"{name}-{stamp}.csv"
-    counter = 1
-    while path.exists():
-        counter += 1
-        path = data_dir / "eval" / f"{name}-{stamp}-{counter}.csv"
-    return path
 
 
 # --- the results table (research R-13) --------------------------------------------------------

@@ -15,7 +15,7 @@ from typing import Any
 
 import psycopg
 
-from docreader import checks, llm
+from docreader import checks, llm, registry
 from docreader.checks import CellState, FieldStatus
 from docreader.config import Settings
 from docreader.errors import UserError
@@ -66,7 +66,7 @@ def load_rows(conn: psycopg.Connection, settings: Settings) -> list[DocRow]:
     are missing or stale (`checks.split_fresh`) all six `checks_stale`: its statuses may not
     belong to its values.
     """
-    registry = [r[0] for r in conn.execute("SELECT id FROM document ORDER BY seq")]
+    ids = registry.document_ids(conn)
     extracted = checks.documents_with_extraction(conn)
     fresh, _ = checks.split_fresh(conn, settings, extracted)
     fresh_set, extracted_set = set(fresh), set(extracted)
@@ -86,7 +86,7 @@ def load_rows(conn: psycopg.Connection, settings: Settings) -> list[DocRow]:
         clause = None if clause_key is None else format_clause_id(doc, clause_key)
         cells[doc][field] = Cell(state, cell_value, clause, tuple(flags))
     rows: list[DocRow] = []
-    for doc in registry:
+    for doc in ids:
         if doc not in extracted_set:
             rows.append(DocRow(doc, _whole(CellState.NO_EXTRACTION)))
         elif doc not in fresh_set or set(cells[doc]) != set(FIELDS):

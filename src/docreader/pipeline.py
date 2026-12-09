@@ -29,6 +29,7 @@ from docreader import (
     parsing,
     reading,
     recognition,
+    registry,
 )
 from docreader.config import Settings
 from docreader.errors import EnvironmentProblem, UserError
@@ -560,7 +561,7 @@ def _process(
             docs = set(from_intake)
             return finish(Outcome.INTERRUPTED)
 
-    known = {doc_id for (doc_id,) in conn.execute("SELECT id FROM document")}
+    known = set(registry.document_ids(conn))
     unknown = unknown_ids(request, known)
     docs = scope(request, from_intake, known)
 

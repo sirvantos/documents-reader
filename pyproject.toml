@@ -120,11 +120,12 @@ duplicate_tokens = 100  # порог по замеру T016 2026-12-09: 80 — 1
 [tool.codecheck.writer_modules]
 # Modules that write files (DR104): where the path comes from and what checks it (research R-2).
 # «до обзора (фича 15)» — settled by the review (T026).
-"src/docreader/blind.py" = "шаблон слепой проверки: путь из evaluation.new_file_path (--out проверен относительно папки данных, иначе eval/ в ней)"
+"src/docreader/blind.py" = "шаблон слепой проверки: путь из config.new_file_path (--out проверен относительно папки данных, иначе eval/ в ней)"
 "src/docreader/check_queue.py" = "страница очереди: папка из review.new_build (--out внутри папки данных, иначе checks/queue-… в ней)"
-"src/docreader/cli.py" = "отчёты CSV (_write_report_csv для команд с --csv): по умолчанию reports папки данных со счётчиком; путь --csv — только внутри папки данных (config.inside_data_dir), поверх не пишет (F-001); eval template — через evaluation.new_file_path"
+"src/docreader/cli.py" = "отчёты CSV (_write_report_csv для команд с --csv): по умолчанию reports папки данных со счётчиком; путь --csv — только внутри папки данных (config.inside_data_dir), поверх не пишет (F-001); eval template — через gold.write_template_file (config.new_file_path)"
 "src/docreader/config.py" = "создаёт саму папку данных DOCREADER_DATA_DIR после проверки, что она вне репозитория"
-"src/docreader/evaluation.py" = "write_csv: файлы eval в папке данных, --out через new_file_path (проверка относительно папки данных); остальные вызовы — до обзора (фича 15)"
+"src/docreader/evaluation.py" = "write_csv: файлы eval в папке данных, --out через config.new_file_path (проверка относительно папки данных); остальные вызовы — до обзора (фича 15)"
+"src/docreader/gold.py" = "шаблон eval template (write_template_file): путь из config.new_file_path (--out проверен относительно папки данных, иначе eval/ в ней), поверх существующего не пишет"
 "src/docreader/highlight_eval.py" = "файл отметок eval/highlight-… в папке данных, имя из времени"
 "src/docreader/intake.py" = "копии договоров в originals (имя из SHA-256, через временный файл) и отчёт приёма в reports — внутри папки данных"
 "src/docreader/pageimage.py" = "PNG страницы по пути вызывающего: pageview даёт page_images_dir в папке данных"

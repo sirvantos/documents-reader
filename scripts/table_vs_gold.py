@@ -19,7 +19,7 @@ import argparse
 import sys
 from collections.abc import Iterable, Sequence
 
-from docreader import table_answer
+from docreader import registry, table_answer
 from docreader import table_query as tq
 from docreader.checks import FIELDS, CellState
 from docreader.config import load_settings
@@ -68,7 +68,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if answer.result is None:
                 print(f"исход: {answer.outcome.value} — сверять нечего")
                 return 0
-            registry = [r[0] for r in conn.execute("SELECT id FROM document ORDER BY seq")]
+            registry_ids = registry.document_ids(conn)
             records = conn.execute(
                 "SELECT document_id, field, state, values_normalized FROM gold_field"
             ).fetchall()
@@ -78,7 +78,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except EnvironmentProblem as exc:
         print(exc, file=sys.stderr)
         return 2
-    gold = tq.execute(answer.result.query, gold_rows(registry, records), False)
+    gold = tq.execute(answer.result.query, gold_rows(registry_ids, records), False)
     ids = [item.row.document_id for item in answer.result.rows]
     for line in compare_lines(ids, gold):
         print(line)

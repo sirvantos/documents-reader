@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from docreader.db import fetch_row
@@ -46,6 +47,33 @@ def start_run(
         )
     )
     return row[0]
+
+
+def set_run_details(
+    conn: psycopg.Connection,
+    run_id: int,
+    *,
+    model: str | None = None,
+    prompt_version: str | None = None,
+    settings: dict | None = None,
+) -> None:
+    """Set the model, prompt version and settings of a run; only the given ones change."""
+    given: list[tuple[str, object]] = []
+    if model is not None:
+        given.append(("model", model))
+    if prompt_version is not None:
+        given.append(("prompt_version", prompt_version))
+    if settings is not None:
+        given.append(("settings", Jsonb(settings)))
+    if not given:
+        return
+    assignments = sql.SQL(", ").join(
+        sql.SQL("{} = %s").format(sql.Identifier(column)) for column, _ in given
+    )
+    conn.execute(
+        sql.SQL("UPDATE run SET {} WHERE id = %s").format(assignments),
+        [value for _, value in given] + [run_id],
+    )
 
 
 def finish_run(conn: psycopg.Connection, run_id: int) -> None:

@@ -20,9 +20,11 @@ import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from docreader import catalog, values
+from docreader import catalog, registry, values
 from docreader.catalog import CatalogField, CatalogKind
+from docreader.config import new_file_path, relative_label
 from docreader.errors import UserError
+from docreader.ids import format_document_id, parse_document_id
 
 
 class GoldState(StrEnum):
@@ -481,6 +483,27 @@ def current_sha256(conn: psycopg.Connection) -> str:
     return _sha_of(conn, "gold_field")
 
 
+def start_load(
+    conn: psycopg.Connection, *, kind: str, file_name: str, file_bytes: bytes, counts: dict
+) -> int:
+    """Insert the `gold_load` row of a load (its version is set by `finish_load`).
+
+    Call it inside the caller's transaction.
+    """
+    row = conn.execute(
+        "INSERT INTO gold_load (kind, file_name, file_sha256, gold_sha256, counts) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (kind, file_name, hashlib.sha256(file_bytes).hexdigest(), "0" * 64, Jsonb(counts)),
+    ).fetchone()
+    assert row is not None  # RETURNING gives one row
+    return row[0]
+
+
+def finish_load(conn: psycopg.Connection, load_id: int, gold_sha256: str) -> None:
+    """Set the version the gold has after the load."""
+    conn.execute("UPDATE gold_load SET gold_sha256 = %s WHERE id = %s", (gold_sha256, load_id))
+
+
 def load(
     conn: psycopg.Connection,
     parsed: ParsedGold,
@@ -528,31 +551,36 @@ def load(
             ).format(sql.Identifier(table)),
             (docs, fields),
         )
-        load_id = conn.execute(
-            "INSERT INTO gold_load (kind, file_name, file_sha256, gold_sha256, counts) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (parsed.kind.value, file_name, hashlib.sha256(file_bytes).hexdigest(), "0" * 64,
-             Jsonb(counts)),
-        ).fetchone()[0]  # type: ignore[index]  # RETURNING gives one row
-        for (doc, field), cell in sorted(parsed.values.items()):
+        load_id = start_load(
+            conn, kind=parsed.kind.value, file_name=file_name, file_bytes=file_bytes,
+            counts=counts,
+        )
+        ordered = sorted(parsed.values.items())
+        with conn.cursor() as cur:
             if table == "gold_field":
-                conn.execute(
+                cur.executemany(
                     "INSERT INTO gold_field (document_id, field, state, values_text, "
                     "values_normalized, path, system_normalized, clause_key, load_id) "
                     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                    (doc, field, cell.state.value, list(cell.values_text),
-                     list(cell.values_normalized), cell.path.value, cell.system_normalized,
-                     cell.clause_key, load_id),
+                    [
+                        (doc, field, cell.state.value, list(cell.values_text),
+                         list(cell.values_normalized), cell.path.value, cell.system_normalized,
+                         cell.clause_key, load_id)
+                        for (doc, field), cell in ordered
+                    ],
                 )
             else:
-                conn.execute(
+                cur.executemany(
                     "INSERT INTO gold_blind (document_id, field, state, values_text, "
                     "values_normalized, load_id) VALUES (%s, %s, %s, %s, %s, %s)",
-                    (doc, field, cell.state.value, list(cell.values_text),
-                     list(cell.values_normalized), load_id),
+                    [
+                        (doc, field, cell.state.value, list(cell.values_text),
+                         list(cell.values_normalized), load_id)
+                        for (doc, field), cell in ordered
+                    ],
                 )
         version = _sha_of(conn, "gold_field")
-        conn.execute("UPDATE gold_load SET gold_sha256 = %s WHERE id = %s", (version, load_id))
+        finish_load(conn, load_id, version)
     return report(load_id, version)
 
 
@@ -579,3 +607,76 @@ def find_build_cards(data_dir: Path, build: str) -> list[dict[str, Any]]:
     raise GoldFileError(
         f"сборка страницы проверки {build} не найдена в eval/ папки данных"
     )
+
+
+# --- the `eval load` and `eval template` flows (contracts/cli.md) ---
+
+
+def _review_build(data: bytes) -> str:
+    """The build id of a review answers file (its cards are found by this id)."""
+    try:
+        doc = json.loads(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise GoldFileError("файл ответов не читается: это не JSON в кодировке UTF-8") from None
+    build = doc.get("build") if isinstance(doc, dict) else None
+    if not isinstance(build, str) or not build:
+        raise GoldFileError("в файле ответов нет поля build: сохраните ответы со страницы проверки")
+    return build
+
+
+def load_file(
+    conn: psycopg.Connection, data_dir: Path, path: Path, *, yes: bool
+) -> tuple[ParsedGold, LoadReport]:
+    """Read a template (.csv) or review answers (.json) file and load it as the gold."""
+    suffix = path.suffix.lower()
+    if suffix not in {".csv", ".json"}:
+        raise UserError("ожидается файл .csv (шаблон) или .json (ответы страницы проверки)")
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise UserError(f"файл не читается: {path}") from None
+    if suffix == ".csv":
+        parsed = parse_template(data, set(registry.document_ids(conn)))
+    else:
+        cards = find_build_cards(data_dir, _review_build(data))
+        parsed = parse_review_answers(data, cards)
+    report = load(
+        conn, parsed, file_name=relative_label(path, data_dir), file_bytes=data, yes=yes
+    )
+    return parsed, report
+
+
+@dataclass(frozen=True)
+class TemplateFile:
+    """A template written to the data folder."""
+
+    path: Path
+    documents: int
+    fields: int
+
+
+def write_template_file(
+    conn: psycopg.Connection,
+    data_dir: Path,
+    out: Path | None,
+    documents: Sequence[str] | None,
+    field_set: str,
+) -> TemplateFile:
+    """Write the template of `documents` (the whole registry when None) to the data folder."""
+    known = registry.document_ids(conn)
+    if documents:
+        wanted = [format_document_id(parse_document_id(d)) for d in documents]
+        unknown = [d for d in wanted if d not in known]
+        if unknown:
+            raise UserError(f"Документа нет в реестре: {', '.join(unknown)}")
+        chosen = sorted(set(wanted))
+    else:
+        chosen = known
+    fields = {
+        "prototype": catalog.PROTOTYPE, "queue1": catalog.QUEUE1,
+        "all": catalog.PROTOTYPE + tuple(f for f in catalog.CATALOG if f not in catalog.PROTOTYPE),
+    }[field_set]
+    path = new_file_path(data_dir, out, "template")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(write_template(fields, chosen))
+    return TemplateFile(path, len(chosen), len(fields))

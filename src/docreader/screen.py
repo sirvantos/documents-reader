@@ -479,7 +479,7 @@ def question_views(
         current = _text_sums(conn, documents)
         if has_table:
             fingerprint = asking.table_fingerprint(conn, settings)
-            registry_ids = {row[0] for row in conn.execute("SELECT id FROM document")}
+            registry_ids = set(registry.document_ids(conn))
     finally:
         conn.close()
     views: list[tuple[routeview.RouteLineView, questionview.AnswerView | routeview.TableView]]
