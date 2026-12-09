@@ -118,13 +118,25 @@ def port_free(port: int) -> bool:
     return True
 
 
+SERVED_HOSTS = (HOST, "localhost")  # the `Host` names the screen answers to (any port)
+
+
 def launch_local(app: _Launchable, port: int, *, theme: Any = None) -> Any:
     """Start `app` on `HOST:port` without blocking; the only call of `launch` in the project.
 
     `theme` is passed through (Gradio 6 takes it in `launch`); there is no address parameter.
     The page head is always `REVIEW_KEYS_JS` (the keys of the queue tab, no external link).
+    Only `Host: 127.0.0.1` or `localhost` is served (F-014): Gradio checks the `Origin` only
+    against a local `Host`, so a page whose name is made to resolve to 127.0.0.1 (DNS
+    rebinding) would otherwise be same-origin and could read the screen and write decisions.
     """
+    from starlette.middleware import Middleware
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
+
     return app.launch(
+        app_kwargs={
+            "middleware": [Middleware(TrustedHostMiddleware, allowed_hosts=list(SERVED_HOSTS))]
+        },
         theme=theme,
         head=REVIEW_KEYS_JS,
         server_name=HOST,

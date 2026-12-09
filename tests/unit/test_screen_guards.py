@@ -55,6 +55,10 @@ def test_launch_local_pins_every_risky_parameter() -> None:
         assert kw[off] is False, off
     assert kw["strict_cors"] is True
     assert kw["prevent_thread_lock"] is True
+    # F-014: only the screen's own Host names are served (DNS rebinding)
+    (middleware,) = kw["app_kwargs"]["middleware"]
+    assert middleware.cls.__name__ == "TrustedHostMiddleware"
+    assert middleware.kwargs == {"allowed_hosts": ["127.0.0.1", "localhost"]}
 
 
 def test_launch_local_has_no_host_parameter() -> None:
