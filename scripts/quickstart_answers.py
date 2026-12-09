@@ -36,14 +36,15 @@ import json
 import os
 import statistics
 import sys
-import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import _common
 import psycopg
+from _common import QuestionsFileError, read_env
 
 from docreader import answer, embedding, llm, reranker, search, textnorm
 from docreader.answer_check import AnswerOutcome
@@ -57,10 +58,6 @@ from docreader.runs import code_version
 
 EXPECTED = ("answer", "none")
 OUTCOMES = tuple(o.value for o in AnswerOutcome)
-
-
-class QuestionsFileError(Exception):
-    """The questions file cannot be used (exit 1); never holds a question text."""
 
 
 @dataclass(frozen=True)
@@ -103,18 +100,6 @@ class Summary:
     rerank_candidates: int
     rechecked: int
     recheck_missing: int
-
-
-def read_env(path: Path) -> dict[str, str]:  # noqa: DR201 — до обзора (фича 15)
-    """KEY=VALUE lines of an env file (comments and blank lines skipped)."""
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip().removeprefix("export ").strip()] = value.strip().strip("'\"")
-    return values
 
 
 def _question(number: int, entry: Any) -> Question:
@@ -182,18 +167,7 @@ def _contains(
 
 def read_questions(path: Path) -> list[Question]:
     """The questions of the TOML file, numbered from 1."""
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise QuestionsFileError(f"нет файла с вопросами {path}") from exc
-    try:
-        data = tomllib.loads(raw)
-    except tomllib.TOMLDecodeError as exc:
-        raise QuestionsFileError(f"файл вопросов {path} — не TOML") from exc
-    entries = data.get("question")
-    if not isinstance(entries, list) or not entries:
-        raise QuestionsFileError("в файле нет ни одного вопроса")
-    return [_question(i, entry) for i, entry in enumerate(entries, start=1)]
+    return _common.read_questions(path, _question)
 
 
 CHECKS = {

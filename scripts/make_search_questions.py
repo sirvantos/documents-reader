@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import psycopg
+from _common import OutputExists, read_env, write_set
 
 from docreader import search
 from docreader.config import inside_data_dir, load_settings, output_folder
@@ -47,10 +48,6 @@ _ANALYST_EXAMPLE = (
     '# answer = "D-0015/2.2.1"\n'
     '# source = "analyst"\n'
 )
-
-
-class OutputExists(Exception):
-    """The questions file exists and `--force` was not given."""
 
 
 @dataclass(frozen=True, order=True)
@@ -147,13 +144,6 @@ def summary_lines(chosen: Sequence[Candidate], skipped: int, out: Path) -> list[
     ]
 
 
-def write_set(out: Path, text: str, *, force: bool) -> None:
-    if out.exists() and not force:
-        raise OutputExists(f"файл {out} уже есть — перезаписать: --force")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8")
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--count", type=int, default=20)
@@ -166,10 +156,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.env_file:
-            for line in Path(args.env_file).read_text(encoding="utf-8").splitlines():
-                key, sep, value = line.partition("=")
-                if sep and key.strip() and not key.lstrip().startswith("#"):
-                    os.environ[key.strip()] = value.strip()
+            os.environ.update(read_env(Path(args.env_file)))
         settings = load_settings()
         out = Path(args.out) if args.out else settings.data_dir / DEFAULT_FILE
         output_folder(out.parent)  # the questions hold contract values (F-002)

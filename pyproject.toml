@@ -48,6 +48,8 @@ markers = [
     "real_model: needs a real model, run only on the analyst's Mac",
 ]
 addopts = "-m 'not real_model'"
+# The scripts import their shared helpers as `from _common import ...` (feature 15, T062).
+pythonpath = ["scripts"]
 
 [tool.ruff]
 target-version = "py311"
@@ -133,6 +135,7 @@ duplicate_tokens = 100  # порог по замеру T016 2026-12-09: 80 — 1
 "src/docreader/review.py" = "страница проверки: new_build (--out внутри папки данных, иначе eval/review-… в ней)"
 "src/docreader/screen.py" = "временная папка Gradio screen_temp_dir: data_dir/screen/tmp/<порт>"
 "src/docreader/screenjob.py" = "удаляет копии загрузок экрана в папках Gradio; пути из браузера приняты только внутри data_dir/screen/tmp (screen.chosen_uploads, F-005)"
+"scripts/_common.py" = "write_set: файл вопросов по пути вызывающего (make_search_questions проверил папку и файл через config.output_folder до записи, F-002; make_table_questions — постоянный путь в папке данных), без --force поверх не пишет; run_survey: отчёт survey-… в reports папки данных, имя из времени"
 "scripts/auto_eval_textlayer.py" = "отчёт в reports папки данных, имя из времени"
 "scripts/compare_outputs.py" = "временная папка tempfile (удаляется) и файл снимка --snapshot с выводом на синтетических договорах"
 "scripts/diagnose_scans.py" = "отчёт в reports папки данных, имя из времени"

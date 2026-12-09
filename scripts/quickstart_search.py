@@ -21,12 +21,14 @@ import json
 import os
 import statistics
 import sys
-import tomllib
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+import _common
+from _common import QuestionsFileError, read_env
 
 from docreader import embedding, reranker, search
 from docreader.config import load_settings, output_folder
@@ -35,10 +37,6 @@ from docreader.errors import EnvironmentProblem, UserError
 from docreader.ids import format_clause_id, format_document_id, parse_clause_id
 from docreader.ranking import VariantStats, decide
 from docreader.runs import code_version
-
-
-class QuestionsFileError(Exception):
-    """The questions file cannot be used at all (exit 1); never holds a question."""
 
 
 @dataclass(frozen=True)
@@ -93,18 +91,6 @@ class Summary:
         return decide(self.off, self.on)
 
 
-def read_env(path: Path) -> dict[str, str]:  # noqa: DR201 — до обзора (фича 15)
-    """KEY=VALUE lines of an env file (comments and blank lines skipped)."""
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip().removeprefix("export ").strip()] = value.strip().strip("'\"")
-    return values
-
-
 def _question(number: int, entry: Any) -> Question:
     """One entry of the file; a reading error is kept in the question, not raised."""
     if not isinstance(entry, dict):
@@ -129,23 +115,12 @@ def _question(number: int, entry: Any) -> Question:
         format_clause_id(format_document_id(seq), key),
         None,
         source if isinstance(source, str) and source.strip() else None,
-    )  # noqa: DR201 — до обзора (фича 15)
+    )
 
 
 def read_questions(path: Path) -> list[Question]:
     """The questions of the TOML file, numbered from 1."""
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise QuestionsFileError(f"нет файла с вопросами {path}") from exc
-    try:
-        data = tomllib.loads(raw)
-    except tomllib.TOMLDecodeError as exc:
-        raise QuestionsFileError(f"файл вопросов {path} — не TOML") from exc
-    entries = data.get("question")
-    if not isinstance(entries, list) or not entries:
-        raise QuestionsFileError("в файле нет ни одного вопроса")
-    return [_question(i, entry) for i, entry in enumerate(entries, start=1)]
+    return _common.read_questions(path, _question)
 
 
 def place_of(clause_ids: Sequence[str], answer: str) -> int | None:

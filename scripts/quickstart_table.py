@@ -29,7 +29,6 @@ import dataclasses
 import os
 import statistics
 import sys
-import tomllib
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -37,6 +36,9 @@ from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+
+import _common
+from _common import QuestionsFileError, read_env
 
 from docreader import llm
 from docreader.config import load_settings, output_folder
@@ -60,10 +62,6 @@ SOURCES = ("template", "analyst")
 EXPECTED_OUTCOMES = ("refused", "clarify", "unsupported")
 NAME_FIELDS = ("customer_name_short", "contractor_name_short", "party")
 QUERY_KEYS = ("action", "field", "op", "value")
-
-
-class QuestionsFileError(Exception):
-    """The questions file cannot be used (exit 1); never holds a question text."""
 
 
 @dataclass(frozen=True)
@@ -104,18 +102,6 @@ class Summary:
     median_seconds: float | None
     max_seconds: float | None
     details: dict[int, str] = dataclass_field(default_factory=dict)
-
-
-def read_env(path: Path) -> dict[str, str]:
-    """KEY=VALUE lines of an env file (comments and blank lines skipped)."""
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip().removeprefix("export ").strip()] = value.strip().strip("'\"")
-    return values
 
 
 def _reply(expected: Mapping[str, str]) -> TableReply:
@@ -161,23 +147,12 @@ def _question(number: int, entry: Any) -> Question:
             docs = tuple(format_document_id(parse_document_id(d)) for d in documents)
         except UserError:
             raise bad("неверный идентификатор в `documents`") from None
-    return Question(number, text, str(source), expected, outcome, docs)  # noqa: DR201 — до обзора (фича 15)
+    return Question(number, text, str(source), expected, outcome, docs)
 
 
 def read_questions(path: Path) -> list[Question]:
     """The questions of the TOML file, numbered from 1."""
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise QuestionsFileError(f"нет файла с вопросами {path}") from exc
-    try:
-        data = tomllib.loads(raw)
-    except tomllib.TOMLDecodeError as exc:
-        raise QuestionsFileError(f"файл вопросов {path} — не TOML") from exc
-    entries = data.get("question")
-    if not isinstance(entries, list) or not entries:
-        raise QuestionsFileError("в файле нет ни одного вопроса")
-    return [_question(i, entry) for i, entry in enumerate(entries, start=1)]
+    return _common.read_questions(path, _question)
 
 
 def _same_query(expected: TableQuery, got: TableQuery) -> bool:
