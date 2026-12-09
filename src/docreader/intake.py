@@ -361,19 +361,28 @@ def _process_file(ctx: _Context, item: _Input) -> dict:
             "message": f"имя совпадает с {', '.join(collisions)} (другое содержимое)",
         })
 
-    doc_id = _register_document(
-        ctx.conn,
-        run_id=ctx.run_id,
-        sha256=sha256,
-        original_name=path.name,
-        source_path=(
-            str(path) if ctx.source_prefix is None else f"{ctx.source_prefix}{path.name}"
-        ),
-        copy_path=copy.relative_to(ctx.settings.data_dir).as_posix(),  # noqa: DR105 — значение для базы: копию положил в originals_dir сам _place_copy
-        size_bytes=size,
-        note=ctx.note,
-        pages=list(zip(metrics, kinds, strict=True)),
-    )
+    try:
+        doc_id = _register_document(
+            ctx.conn,
+            run_id=ctx.run_id,
+            sha256=sha256,
+            original_name=path.name,
+            source_path=(
+                str(path) if ctx.source_prefix is None else f"{ctx.source_prefix}{path.name}"
+            ),
+            copy_path=copy.relative_to(ctx.settings.data_dir).as_posix(),  # noqa: DR105 — значение для базы: копию положил в originals_dir сам _place_copy
+            size_bytes=size,
+            note=ctx.note,
+            pages=list(zip(metrics, kinds, strict=True)),
+        )
+    except psycopg.errors.UniqueViolation as exc:
+        # F-045: another `add` registered the same file after this one looked for it
+        # (`_find_existing`); the transaction rolled back, the copy is the same file
+        existing = _find_existing(ctx.conn, sha256)
+        if existing is None or exc.diag.constraint_name != "document_sha256_key":
+            raise
+        return {"path": str(path), "status": "existing", "document_id": existing,
+                "warnings": warnings}
     return {
         "path": str(path),
         "status": "added",

@@ -8,9 +8,10 @@ states, counts, times and reasons only — never file names or contract text (R-
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -20,6 +21,7 @@ import psycopg
 
 from docreader import (
     checks,
+    db,
     embedding,
     extraction,
     indexing,
@@ -494,13 +496,30 @@ def process(
     `should_stop` (the screen, 12g) is asked after intake and before each document; on True
     the processing stops as on Ctrl+C, with `stop_requested` in the result.
     """
-    locked = conn.execute("SELECT pg_try_advisory_lock(%s)", (PROCESS_LOCK_KEY,)).fetchone()
-    if not locked or not locked[0]:
+    with processing_lock(conn):
+        return _process(conn, settings, request, on_event, should_stop)
+
+
+@contextlib.contextmanager
+def processing_lock(conn: psycopg.Connection) -> Iterator[None]:
+    """«One processing command at a time» (research R-8; F-034): `process`, every stage
+    command, `add` and `remove` hold it while they run.
+
+    Raises UserError(BUSY) at once when another command holds it. The lock belongs to the
+    connection's session, so a nested take on the same connection (`process` calling the
+    stage functions) does not block; PostgreSQL drops it when the connection goes.
+    """
+    locked = db.fetch_row(
+        conn.execute("SELECT pg_try_advisory_lock(%s)", (PROCESS_LOCK_KEY,))
+    )[0]
+    if not locked:
         raise UserError(BUSY)
     try:
-        return _process(conn, settings, request, on_event, should_stop)
+        yield
     finally:
-        conn.execute("SELECT pg_advisory_unlock(%s)", (PROCESS_LOCK_KEY,))
+        # a dead connection has already dropped the lock; keep the first error
+        with contextlib.suppress(psycopg.OperationalError):
+            conn.execute("SELECT pg_advisory_unlock(%s)", (PROCESS_LOCK_KEY,))
 
 
 def _process(

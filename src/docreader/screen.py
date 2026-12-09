@@ -18,6 +18,7 @@ Privacy guards (principle I; FR-001, FR-003, FR-011):
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import shutil
@@ -25,7 +26,7 @@ import socket
 import threading
 import time
 import webbrowser
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -118,6 +119,24 @@ def port_free(port: int) -> bool:
     return True
 
 
+# A screen handler waits at most this long for a row a command holds (F-048), then says so
+SCREEN_LOCK_TIMEOUT_MS = 5000
+SCREEN_BUSY = "Данные сейчас меняет другая команда — повторите через несколько секунд"
+
+
+@contextlib.contextmanager
+def screen_connection(settings: Settings) -> Iterator[psycopg.Connection]:
+    """A database connection of one screen handler: lock waits are bounded, a wait that runs
+    out becomes `UserError(SCREEN_BUSY)` (the handlers show DocreaderError texts)."""
+    conn = db.connect(settings, lock_timeout_ms=SCREEN_LOCK_TIMEOUT_MS)
+    try:
+        yield conn
+    except psycopg.errors.LockNotAvailable:
+        raise UserError(SCREEN_BUSY) from None
+    finally:
+        conn.close()
+
+
 SERVED_HOSTS = (HOST, "localhost")  # the `Host` names the screen answers to (any port)
 
 
@@ -167,11 +186,8 @@ def page_state(settings: Settings) -> tuple[dict[str, str], bool]:
     """Area texts and whether the services let the questions ask (processing aside)."""
     areas = ("questions", "documents", "fields", "queue", "page")
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             count = len(registry.list_documents(conn))
-        finally:
-            conn.close()
         statuses = screenview.service_statuses(settings)
     except DocreaderError as exc:  # the database went away after the start
         return {area: str(exc) for area in areas}, False
@@ -246,13 +262,10 @@ def _open_area(
     settings: Settings, port: int, request: pageview.PageRequest, state: PageAreaState | None
 ) -> PageArea:
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             view = pageview.open_view(
                 conn, settings, request, image_dir=page_images_dir(settings, port)
             )
-        finally:
-            conn.close()
     except DocreaderError as exc:
         return _kept(state, str(exc))
     lines = [n.text for n in view.notes]
@@ -419,8 +432,7 @@ def question_ask(
         return QuestionArea(kept, refusal, ok=False)
     manual = None if route == "auto" else route
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             with _MODEL_LOCK:
                 routed = asking.ask_routed(
                     conn, settings, question, document_id, route=manual
@@ -435,8 +447,6 @@ def question_ask(
                 status = render.table_head(routed.table)
             else:  # ask_routed always sets one of the two
                 raise AssertionError("routed answer without text or table")
-        finally:
-            conn.close()
     except DocreaderError as exc:
         return QuestionArea(kept, str(exc), ok=False)
     warnings = (
@@ -474,14 +484,11 @@ def question_views(
     has_table = any(e.table is not None for e in history)
     fingerprint: str | None = None
     registry_ids: set[str] = set()
-    conn = db.connect(settings)
-    try:
+    with screen_connection(settings) as conn:
         current = _text_sums(conn, documents)
         if has_table:
             fingerprint = asking.table_fingerprint(conn, settings)
             registry_ids = set(registry.document_ids(conn))
-    finally:
-        conn.close()
     views: list[tuple[routeview.RouteLineView, questionview.AnswerView | routeview.TableView]]
     views = []
     for e in history:
@@ -549,13 +556,10 @@ def document_open(
     table whose `message` is the reason. Prints, logs and writes nothing.
     """
     seq = parse_document_id(document_id)
-    conn = db.connect(settings)
-    try:
+    with screen_connection(settings) as conn:
         table = _fields_table(conn, settings, seq, document_id)
         shown = registry.show_document(conn, settings, seq)
         row = registry.find_document(conn, seq)
-    finally:
-        conn.close()
     if row is None:  # show_document raised for an unknown one: only a vanished row gets here
         raise RuntimeError(f"document {document_id} disappeared while it was opened")
     try:
@@ -586,11 +590,8 @@ def _fields_table(
 def field_link(settings: Settings, document_id: str, field: str) -> questionview.Link | None:
     """The «Открыть» link of one field's row in the field table, or None without a quote."""
     seq = parse_document_id(document_id)
-    conn = db.connect(settings)
-    try:
+    with screen_connection(settings) as conn:
         table = _fields_table(conn, settings, seq, document_id)
-    finally:
-        conn.close()
     for group in table.groups:
         for row in group.rows:
             if row.field == field:
@@ -618,11 +619,8 @@ def answer_cell_open(
     if target is None:
         return CellOpen("none", None, None, None, "")
     doc, field = target
-    conn = db.connect(settings)
-    try:
+    with screen_connection(settings) as conn:
         known = registry.find_document(conn, parse_document_id(doc)) is not None
-    finally:
-        conn.close()
     if not known:
         return CellOpen("removed", doc, None, None, f"Договор {doc} удалён из реестра")
     link = field_link(settings, doc, field) if field is not None else None
@@ -680,8 +678,7 @@ def field_decide(
     label = catalog.field(field).label
     message = error = ""
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             if action == "undo":
                 decisions.undo(conn, settings, doc, field, shown)
                 message = f"Решение отменено: {label}"
@@ -692,8 +689,6 @@ def field_decide(
                     decision = decisions.Decision(DecisionKind(action), None, None, None)
                 decisions.decide(conn, settings, shown, decision)
                 message = f"Сохранено: {label} — {_decision_words(action, decision.value_text)}"
-        finally:
-            conn.close()
     except decisions.Conflict as exc:
         message = str(exc)
     except decisions.DecisionRejected as exc:
@@ -887,16 +882,13 @@ def queue_view(settings: Settings, port: int, state: QueueState | None) -> Queue
     """
     kept = state or _NO_CARD
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             cards = check_queue.queue_cards(conn, settings)
             keys = [c["key"] for c in cards]
             current = kept.current
             if current not in keys:
                 current = next_card(keys, current, kept.skipped)
             return _queue_show(conn, settings, port, cards, current, kept.skipped, "")
-        finally:
-            conn.close()
     except DocreaderError as exc:
         return _queue_failed(state, str(exc))
     except psycopg.Error:
@@ -951,8 +943,7 @@ def queue_decide(
     message = ""
     first = False
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             if action == "skip":
                 skipped = skipped | {current}
             else:
@@ -963,8 +954,6 @@ def queue_decide(
             keys = [c["key"] for c in cards]
             after = next_card(keys, None if first else current, skipped)
             return _queue_show(conn, settings, port, cards, after, skipped, message)
-        finally:
-            conn.close()
     except DocreaderError as exc:
         return _queue_failed(state, str(exc))
     except psycopg.Error:
@@ -980,13 +969,10 @@ def page_open_number(
 
 def documents_load(settings: Settings) -> tuple[docview.DocListRow, ...]:
     """The rows of the list: registry documents with their party cells and stage words."""
-    conn = db.connect(settings)
-    try:
+    with screen_connection(settings) as conn:
         return docview.build_rows(
             registry.list_documents(conn), table_answer.load_rows(conn, settings)
         )
-    finally:
-        conn.close()
 
 
 _JOBS: dict[tuple[Path, str], screenjob.ProcessJob] = {}

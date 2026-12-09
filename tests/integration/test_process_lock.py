@@ -99,10 +99,13 @@ def test_lock_released_after_an_exception(folder, db, database_url, monkeypatch)
     assert lock_is_free(database_url)
 
 
-def test_separate_stage_commands_run_while_the_lock_is_held(folder, cli, database_url) -> None:
+def test_separate_stage_commands_wait_for_no_one_but_refuse(folder, cli, database_url) -> None:
+    # feature 15 (F-034, T071) changed R-8: stage commands take the lock too and refuse at once
     assert cli("add", folder).exit_code == 0
     holder = hold_lock(database_url)
     try:
-        assert cli("read").exit_code == 0
+        result = cli("read")
+        assert result.exit_code == 1
+        assert BUSY in result.stderr
     finally:
         holder.close()

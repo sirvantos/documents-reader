@@ -587,7 +587,13 @@ def _cmd_remove(args: argparse.Namespace, settings: Settings, conn: psycopg.Conn
             confirmed = False
         if not confirmed:
             raise UserError("Удаление отменено")
-    result = registry.remove(conn, settings, seq)
+    # the lock only after the confirmation: a prompt left open must not stop processing
+    with pipeline.processing_lock(conn):
+        if registry.find_document(conn, seq) is None:
+            raise UserError(
+                f"Документ {format_document_id(seq)} не найден — список документов: docreader list"
+            )
+        result = registry.remove(conn, settings, seq)
     print(f"Удалён {result['document_id']}")
     if result["warning"]:
         print(f"! {result['warning']}", file=sys.stderr)
@@ -1356,6 +1362,25 @@ _HANDLERS: dict[str, _Handler] = {
 }
 
 
+# Commands that change documents or their stages hold the processing lock of `process` while
+# they run (F-034): a second one answers «Обработка уже идёт…» (exit 1). `process` takes it
+# itself (`pipeline.process`, also used by the screen); `remove` takes it after its
+# confirmation (`_cmd_remove`).
+_LOCKED_COMMANDS = frozenset(
+    {"add", "reclassify", "recognize", "read", "parse", "extract", "check", "index"}
+)
+# `check` words that only read or write the analyst's decisions, not the stage
+_CHECK_WORDS_WITHOUT_LOCK = frozenset({"summary", "queue", "report", "load", "undo"})
+
+
+def _takes_processing_lock(args: argparse.Namespace) -> bool:
+    if args.command not in _LOCKED_COMMANDS:
+        return False
+    if args.command == "check" and args.ids and args.ids[0] in _CHECK_WORDS_WITHOUT_LOCK:
+        return False
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     try:
@@ -1372,6 +1397,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.command != "migrate":
                 db.ensure_schema_current(conn)
+            if _takes_processing_lock(args):
+                with pipeline.processing_lock(conn):
+                    return _HANDLERS[args.command](args, settings, conn)
             return _HANDLERS[args.command](args, settings, conn)
         finally:
             conn.close()

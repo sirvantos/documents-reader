@@ -81,12 +81,23 @@ def create_pending(conn: psycopg.Connection, doc_id: str) -> None:
         )
 
 
+def _gone(doc_id: str) -> UserError:
+    # F-035: the document was removed (also while a command worked on it); without this check
+    # the state update would change nothing and the next insert would fail on a foreign key
+    return UserError(f"Документ {doc_id} не найден: он удалён")
+
+
 def lock(conn: psycopg.Connection, doc_id: str, stage: Stage) -> None:
-    """Lock the stage row until the end of the transaction (serialises reruns)."""
-    conn.execute(
+    """Lock the stage row until the end of the transaction (serialises reruns).
+
+    Raises UserError when the row is gone (the document was removed meanwhile).
+    """
+    row = conn.execute(
         "SELECT 1 FROM stage_status WHERE document_id = %s AND stage = %s FOR UPDATE",
         (doc_id, stage),
-    )
+    ).fetchone()
+    if row is None:
+        raise _gone(doc_id)
 
 
 def set_state(
@@ -97,11 +108,13 @@ def set_state(
     reason: str | None,
     run_id: int | None,
 ) -> None:
-    conn.execute(
+    updated = conn.execute(
         "UPDATE stage_status SET state = %s, reason = %s, run_id = %s, updated_at = now()"
         " WHERE document_id = %s AND stage = %s",
         (state, reason, run_id, doc_id, stage),
-    )
+    ).rowcount
+    if updated == 0:
+        raise _gone(doc_id)
 
 
 def reset_later(
