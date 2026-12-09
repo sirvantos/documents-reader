@@ -69,3 +69,17 @@ def words_of_amount(value_text: str, after: str) -> str | None:
 
 
 _CURRENCY = re.compile(r"(?i)\b(?:руб|коп)")
+
+
+def plural(n: int, one: str, few: str, many: str) -> str:
+    """The Russian form after a count: 1 договор, 2 договора, 5 договоров (11–14 take `many`)."""
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def decimal_comma(value: float, digits: int) -> str:
+    """`value` with `digits` decimals and a comma, no thousands separator: 1.25 → «1,25»."""
+    return f"{value:.{digits}f}".replace(".", ",")

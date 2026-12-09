@@ -40,7 +40,7 @@ from typing import Any
 import _common
 from _common import QuestionsFileError, read_env
 
-from docreader import llm
+from docreader import llm, numwords
 from docreader.config import load_settings, output_folder
 from docreader.db import connect
 from docreader.errors import EnvironmentProblem, UserError
@@ -240,7 +240,7 @@ def _genitive(n: int) -> str:
 
 
 def _s(value: float | None) -> str:
-    return "—" if value is None else f"{value:.1f}".replace(".", ",")
+    return "—" if value is None else numwords.decimal_comma(value, 1)
 
 
 def _numbers(items: Sequence[int]) -> str:

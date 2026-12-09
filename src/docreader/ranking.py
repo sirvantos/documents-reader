@@ -16,6 +16,8 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from docreader import numwords
+
 PassageKey = tuple[str, int]
 
 
@@ -88,7 +90,7 @@ class VariantStats:
 
 
 def _seconds(value: float) -> str:
-    return f"{value:.2f}".replace(".", ",")
+    return numwords.decimal_comma(value, 2)
 
 
 def _limit(value: float) -> str:

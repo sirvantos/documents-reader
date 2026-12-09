@@ -18,7 +18,7 @@ from pathlib import Path
 
 import psycopg
 
-from docreader import evaluation
+from docreader import evaluation, numwords
 from docreader.config import Settings, relative_label
 from docreader.errors import UserError
 from docreader.outcomes import EvalStage
@@ -163,7 +163,7 @@ def load(
 
 def load_lines(result: LoadResult) -> list[str]:
     scored = result.correct + result.wrong
-    share = f"{result.correct / scored:.2f}".replace(".", ",") if scored else "—"
+    share = numwords.decimal_comma(result.correct / scored, 2) if scored else "—"
     lines = [
         f"Запись {result.record} (highlight): верно {result.correct}, неверно {result.wrong},"
         f" не отмечено {result.unlabeled} — доля верных {share} ({result.correct} из {scored})"

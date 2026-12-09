@@ -25,6 +25,7 @@ from typing import NamedTuple
 
 import psycopg
 
+from docreader import numwords
 from docreader.config import Settings, inside_data_dir
 from docreader.errors import UserError
 from docreader.quality import LOW_QUALITY, recognition_flags
@@ -623,7 +624,7 @@ def _table_text(result: EvalResult) -> str:
                 p.recognition_run_id,
                 "" if p.reading_run_id is None else p.reading_run_id,
                 p.chars,
-                f"{p.char_accuracy:.4f}".replace(".", ","),
+                numwords.decimal_comma(p.char_accuracy, 4),
                 sum(found for found, _ in p.values.values()),
                 sum(total for _, total in p.values.values()),
                 p.missing_lines,

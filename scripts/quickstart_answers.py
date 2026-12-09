@@ -46,7 +46,7 @@ import _common
 import psycopg
 from _common import QuestionsFileError, read_env
 
-from docreader import answer, embedding, llm, reranker, search, textnorm
+from docreader import answer, embedding, llm, numwords, reranker, search, textnorm
 from docreader.answer_check import AnswerOutcome
 from docreader.answer_prompt import PROMPT_VERSION
 from docreader.config import load_settings, output_folder
@@ -274,7 +274,7 @@ def to_review(rows: Sequence[Row]) -> list[int]:
 
 
 def _s(value: float | None) -> str:
-    return "—" if value is None else f"{value:.1f}".replace(".", ",")
+    return "—" if value is None else numwords.decimal_comma(value, 1)
 
 
 def render(summary: Summary) -> list[str]:

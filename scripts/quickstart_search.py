@@ -30,7 +30,7 @@ from typing import Any
 import _common
 from _common import QuestionsFileError, read_env
 
-from docreader import embedding, reranker, search
+from docreader import embedding, numwords, reranker, search
 from docreader.config import load_settings, output_folder
 from docreader.db import connect
 from docreader.errors import EnvironmentProblem, UserError
@@ -149,7 +149,7 @@ def _plural(n: int) -> str:
 
 
 def _s(value: float | None) -> str:
-    return "—" if value is None else f"{value:.2f}".replace(".", ",")
+    return "—" if value is None else numwords.decimal_comma(value, 2)
 
 
 def _place(value: int | None) -> str:

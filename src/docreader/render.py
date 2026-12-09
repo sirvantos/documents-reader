@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import PurePath
 from typing import TYPE_CHECKING
 
+from docreader import numwords
 from docreader import table_query as tq
 from docreader.answer_check import AnswerOutcome, ClaimStatus
 from docreader.check_queue import CheckLoadReport, QueueBuilt
@@ -124,7 +125,7 @@ def _elapsed(report: dict) -> str:
     started = datetime.fromisoformat(report["started_at"])
     finished = datetime.fromisoformat(report["finished_at"])
     seconds = (finished - started).total_seconds()
-    return f"{seconds:.1f}".replace(".", ",") + " с"
+    return numwords.decimal_comma(seconds, 1) + " с"
 
 
 def _name(entry: dict) -> str:
@@ -186,7 +187,7 @@ _KIND_CODES = ("text", "scan", "scan_with_text")
 
 
 def _percent(share: float) -> str:
-    return f"{share * 100:.1f}".replace(".", ",") + "%"
+    return numwords.decimal_comma(share * 100, 1) + "%"
 
 
 def render_reclassify_text(result: dict) -> str:
@@ -230,7 +231,7 @@ def render_page_kinds_text(result: dict) -> str:
 
 # --- list, show, verify --------------------------------------------------------------
 
-STATE_LABELS = {
+STATE_LABELS: dict[str, str] = {
     State.PENDING: "ожидает",
     State.DONE: "готово",
     State.NEEDS_REVIEW: "требует просмотра",
@@ -314,7 +315,7 @@ def _minute_text(iso: str) -> str:
 
 
 def _decimal_text(value: float) -> str:
-    return f"{value:.2f}".replace(".", ",")
+    return numwords.decimal_comma(value, 2)
 
 
 def recognition_text(rec: dict) -> str:
@@ -394,19 +395,9 @@ def render_verify_text(result: dict) -> str:
 
 # --- read, text, text --page ---------------------------------------------------------
 
-_READ_STATE_WORDS = {
-    State.DONE: "готово",
-    State.NEEDS_REVIEW: "требует просмотра",
-    State.FAILED: "ошибка",
-}
-
 
 def _documents_word(count: int) -> str:
-    if count % 10 == 1 and count % 100 != 11:
-        return "документ"
-    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
-        return "документа"
-    return "документов"
+    return numwords.plural(count, "документ", "документа", "документов")
 
 
 def render_read_text(result: dict) -> str:
@@ -416,7 +407,7 @@ def render_read_text(result: dict) -> str:
     for doc in documents:
         line = (
             f"{doc['id']}  {doc['pages']:>2} стр.  "
-            f"{_READ_STATE_WORDS.get(doc['state'], doc['state'])}"
+            f"{STATE_LABELS.get(doc['state'], doc['state'])}"
         )
         if doc["reason"]:
             line += f": {doc['reason']}"
@@ -545,7 +536,7 @@ def _report_rows(report: dict) -> list[list[str]]:
                 str(doc["read"]),
                 *(str(doc["flags"][code]) for code in FLAG_ORDER),
                 str(doc["tables"]),
-                _READ_STATE_WORDS.get(doc["state"], doc["state"]),
+                STATE_LABELS.get(doc["state"], doc["state"]),
             ]
         )
     totals = report["totals"]
@@ -593,16 +584,12 @@ _RECOGNIZE_FLAG_LABELS = (
 
 
 def _scans_word(count: int) -> str:
-    if count % 10 == 1 and count % 100 != 11:
-        return "скан"
-    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
-        return "скана"
-    return "сканов"
+    return numwords.plural(count, "скан", "скана", "сканов")
 
 
 def _decimal(value: float) -> str:
     """One decimal place with a decimal comma: 3.8 → «3,8»."""
-    return f"{value:.1f}".replace(".", ",")
+    return numwords.decimal_comma(value, 1)
 
 
 def render_recognize_progress(
@@ -692,11 +679,7 @@ _EVAL_VALUE_LABELS = (
 
 
 def _pages_word(count: int) -> str:
-    if count % 10 == 1 and count % 100 != 11:
-        return "страница"
-    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
-        return "страницы"
-    return "страниц"
+    return numwords.plural(count, "страница", "страницы", "страниц")
 
 
 def render_recognize_eval_text(data: dict, report_path: str, *, with_diff: bool = False) -> str:
@@ -878,11 +861,6 @@ def render_review_csv(pages: list[dict]) -> str:
     return _csv_text(rows)
 
 
-_PARSE_STATE_WORDS = {
-    "done": "готово",
-    "needs_review": "требует просмотра",
-    "failed": "ошибка",
-}
 _PARSE_STATE_WIDTH = 17
 _PARSE_FAILED_WORD = "ошибка"
 
@@ -892,10 +870,10 @@ def _page_text(page: int | None) -> str:
 
 
 def _parse_document_line(doc: ParsedDocument) -> str:
-    if doc.state == "failed":
+    if doc.state == State.FAILED:
         line = f"{doc.document_id}  {_PARSE_FAILED_WORD:<{_PARSE_STATE_WIDTH}}  "
         return line + doc.reason if doc.reason else line.rstrip()
-    word = _PARSE_STATE_WORDS.get(doc.state, doc.state)
+    word = STATE_LABELS.get(doc.state, doc.state)
     line = (
         f"{doc.document_id}  {word:<{_PARSE_STATE_WIDTH}}  "
         f"разделов {doc.sections}, пунктов {doc.clauses}, "
@@ -941,11 +919,6 @@ def render_parse_text(result: ParseRun) -> str:
 NOTHING_TO_EXTRACT = (
     "Нечего извлекать: поля всех договоров заполнены (заново: docreader extract --all)"
 )
-_EXTRACT_STATE_WORDS = {
-    "done": "готово",
-    "needs_review": "требует просмотра",
-    "failed": "ошибка",
-}
 _EXTRACT_STATE_WIDTH = 17
 _EXTRACT_FAILED_WORD = "ошибка"
 
@@ -955,10 +928,10 @@ def _field_labels(names: list[str]) -> str:
 
 
 def _extract_document_line(doc: ExtractedDocument) -> str:
-    if doc.state == "failed":
+    if doc.state == State.FAILED:
         line = f"{doc.document_id}  {_EXTRACT_FAILED_WORD:<{_EXTRACT_STATE_WIDTH}}  "
         return line + doc.reason if doc.reason else line.rstrip()
-    word = _EXTRACT_STATE_WORDS.get(doc.state, doc.state)
+    word = STATE_LABELS.get(doc.state, doc.state)
     not_found = f" ({_field_labels(doc.not_found_fields)})" if doc.not_found_fields else ""
     rejected = f" ({_field_labels(doc.rejected_fields)})" if doc.rejected_fields else ""
     line = (
@@ -989,12 +962,6 @@ def render_extract_text(result: ExtractRun) -> str:
     )
     return _run_text(result, _extract_document_line, total, details)
 
-_OUTLINE_STATE_WORDS: dict[str, str] = {
-    State.DONE: "готово",
-    State.NEEDS_REVIEW: "требует просмотра",
-    State.FAILED: "ошибка",
-    State.PENDING: "ожидает",
-}
 _RECOGNIZED_MARK = " [распознано]"
 _LOW_QUALITY_MARK = " [низкое качество распознавания]"
 _UNREAD_LABEL = "—"
@@ -1022,7 +989,7 @@ def _head_without_number(record: OutlineRecord) -> str:
 
 def render_outline_text(outline: Outline) -> str:
     """Text of `docreader outline` (contracts/cli.md «docreader outline»)."""
-    state_word = _OUTLINE_STATE_WORDS.get(outline.state, outline.state)
+    state_word = STATE_LABELS.get(outline.state, outline.state)
     header = (
         f"{outline.document_id} — разбор от {outline.parsed_at} "
         f"(запуск {outline.run_id}), {state_word}"
@@ -1079,12 +1046,6 @@ def render_clause_text(view: ClauseView) -> str:
     return "\n".join([header, "", *parts])
 
 
-_FIELDS_STATE_WORDS: dict[str, str] = {
-    State.DONE: "готово",
-    State.NEEDS_REVIEW: "требует просмотра",
-    State.FAILED: "ошибка",
-    State.PENDING: "ожидает",
-}
 _FIELDS_RESULT_WORDS: dict[str, str] = {
     Result.FOUND: "найдено",
     Result.NOT_FOUND: "не найдено",
@@ -1187,7 +1148,7 @@ def _field_block(view: FieldsView, field: FieldView) -> list[str]:
 
 def fields_header(view: FieldsView) -> str:
     """The first line of `docreader fields`: the extraction run, model, prompt and state."""
-    state_word = _FIELDS_STATE_WORDS.get(view.state, view.state)
+    state_word = STATE_LABELS.get(view.state, view.state)
     started = view.run_started_at.strftime("%Y-%m-%d")
     return (
         f"{view.document_id} — извлечение от {started} "
@@ -1232,9 +1193,9 @@ COUNTING_WARNING = (
 
 
 def _index_document_line(doc: IndexedDocument) -> str:
-    word = _EXTRACT_STATE_WORDS.get(doc.state, doc.state)
+    word = STATE_LABELS.get(doc.state, doc.state)
     prefix = f"{doc.document_id}  {word:<{_EXTRACT_STATE_WIDTH}}  "
-    if doc.state == "failed":
+    if doc.state == State.FAILED:
         return prefix + doc.reason if doc.reason else prefix.rstrip()
     line = (
         f"{prefix}отрывков {doc.passages}, по словам {doc.word_entries}, "
@@ -1289,7 +1250,7 @@ _SEARCH_NOTHING_FOUND = "Ничего не найдено"
 def _search_header(result: SearchResult) -> str:
     where = f" в {result.document_id}" if result.document_id else " по всем договорам"
     reranker = f"реранкер {result.reranker_model}" if result.reranked else "без реранкера"
-    seconds = f"{result.seconds:.1f}".replace(".", ",")
+    seconds = numwords.decimal_comma(result.seconds, 1)
     return (
         f"Запрос{where}, {reranker} — результатов {len(result.hits)} "
         f"(кандидатов по словам {result.word_candidates}, по смыслу {result.vector_candidates}), "
@@ -1354,7 +1315,7 @@ def answer_head(answer: Answer) -> str:
         verdict = "ошибка ответа модели"
         if answer.failure:
             verdict += f": {answer.failure}"
-    seconds = f"{answer.seconds:.1f}".replace(".", ",")
+    seconds = numwords.decimal_comma(answer.seconds, 1)
     return f"{scope} — {verdict}, {seconds} с"
 
 
@@ -1479,13 +1440,7 @@ _ACCEPTED_WORDS: tuple[tuple[GoldPath, str], ...] = (
 
 def _plural(n: int, one: str, few: str, many: str) -> str:
     """«N слово» with the Russian form of the word for N."""
-    if n % 10 == 1 and n % 100 != 11:
-        word = one
-    elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        word = few
-    else:
-        word = many
-    return f"{n} {word}"
+    return f"{n} {numwords.plural(n, one, few, many)}"
 
 
 def _accepted_parts(kind: LoadKind, paths: dict[str, int], absent: int) -> list[str]:
@@ -2041,7 +1996,7 @@ def render_eval_questions_clauses_text(report: ClausesReport) -> str:
 
 
 def _blind_percent(part: int, whole: int) -> str:
-    return f"{part / whole * 100:.1f}".replace(".", ",") + "%" if whole else "—"
+    return numwords.decimal_comma(part / whole * 100, 1) + "%" if whole else "—"
 
 
 def render_eval_blind_report_text(report: BlindReport) -> str:
@@ -2253,7 +2208,11 @@ def render_check_queue_text(built: QueueBuilt) -> str:
     ])
 
 
-_DECISION_WORDS = {"confirm": "подтверждено", "correct": "исправлено", "absent": "в договоре нет"}
+_LOAD_DECISION_WORDS = {
+    "confirm": "подтверждено",
+    "correct": "исправлено",
+    "absent": "в договоре нет",
+}
 _LOAD_ERRORS = {
     "agree_without_value": "«верно» без найденного значения",
     "clause_unknown": "пункта нет в договоре",
@@ -2266,7 +2225,7 @@ _LOAD_ERRORS = {
 def render_check_load_text(report: CheckLoadReport) -> str:
     """`check load`: counts, card keys and reason words only (FR-013)."""
     accepted = sum(report.accepted.values())
-    parts = ", ".join(f"{_DECISION_WORDS[k]} {n}" for k, n in report.accepted.items())
+    parts = ", ".join(f"{_LOAD_DECISION_WORDS[k]} {n}" for k, n in report.accepted.items())
     lines = [
         f"Решения: ответы страницы очереди ({report.cards} карточек)",
         f"  принято {accepted}: {parts}; пропущено {report.skipped}",
@@ -2387,7 +2346,7 @@ def excluded_line(result: tq.Result) -> str | None:
 
 
 def table_head(answer: TableAnswer) -> str:
-    seconds = f"{answer.seconds:.1f}".replace(".", ",")
+    seconds = numwords.decimal_comma(answer.seconds, 1)
     tail = f"повторов {int(answer.retried)}; {seconds} с"
     result = answer.result
     if answer.outcome.value == "answered" and result is not None:

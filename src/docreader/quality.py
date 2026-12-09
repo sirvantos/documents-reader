@@ -9,6 +9,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from docreader import numwords
 from docreader.config import ReadingSettings, RecognitionSettings
 from docreader.pagetext import Char
 from docreader.pdfpages import KIND_SCAN, KIND_SCAN_WITH_TEXT
@@ -144,11 +145,7 @@ def _unreadable_reason(
 
 
 def _letters_word(count: int) -> str:
-    if count % 10 == 1 and count % 100 != 11:
-        return "буква"
-    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
-        return "буквы"
-    return "букв"
+    return numwords.plural(count, "буква", "буквы", "букв")
 
 
 def _not_russian_reason(text: str, settings: ReadingSettings) -> str | None:
@@ -197,11 +194,7 @@ UNRESOLVED_MIN_LINES = 3
 
 
 def _lines_word(count: int) -> str:
-    if count % 10 == 1 and count % 100 != 11:
-        return "строка"
-    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
-        return "строки"
-    return "строк"
+    return numwords.plural(count, "строка", "строки", "строк")
 
 
 def layout_flag(*, rotated_lines: int, unresolved_lines: int) -> Flag | None:
@@ -276,7 +269,7 @@ def recognition_error_flag(error: str) -> Flag:
 
 
 def _decimal(value: float) -> str:
-    return f"{value:.2f}".replace(".", ",")
+    return numwords.decimal_comma(value, 2)
 
 
 def _of_lines_word(count: int) -> str:
@@ -293,7 +286,7 @@ ORIENTATION_UNKNOWN = "ориентация не определена: 0°, 90°
 
 
 def _percent(share: float) -> str:
-    return f"{share * 100:.1f}%".replace(".", ",")
+    return numwords.decimal_comma(share * 100, 1) + "%"
 
 
 def recognition_flags(
