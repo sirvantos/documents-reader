@@ -16,6 +16,7 @@ from dataclasses import field as dataclass_field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
+from typing import NamedTuple, TypedDict
 
 import psycopg
 
@@ -389,6 +390,19 @@ def _after(text: str, row: tuple) -> str:
     return text[end : end + AFTER_CHARS]
 
 
+class StoredFieldRow(NamedTuple):
+    """One `field_value` row of a document, in the column order of `load_document`."""
+
+    field: str
+    result: str
+    value_text: str | None
+    value_normalized: str | None
+    quote: str | None
+    quote_start: int | None
+    quote_end: int | None
+    run_id: int
+
+
 def load_document(conn: psycopg.Connection, doc_id: str) -> tuple[DocFields, int] | None:
     """The stored fields of a document and the id of the extraction run; None without them."""
     rows = conn.execute(
@@ -401,15 +415,18 @@ def load_document(conn: psycopg.Connection, doc_id: str) -> tuple[DocFields, int
     text_row = conn.execute(
         "SELECT text FROM document_text WHERE document_id = %s", (doc_id,)
     ).fetchone()
-    text = text_row[0] if text_row else ""
+    text = ""
+    if text_row is not None:
+        (text,) = text_row
+    stored = [StoredFieldRow(*r) for r in rows]
     fields = {
-        name: FieldRow(
-            result, value_text, normalized, quote,
-            _after(text, (value_text, q_start, q_end)),
+        r.field: FieldRow(
+            r.result, r.value_text, r.value_normalized, r.quote,
+            _after(text, (r.value_text, r.quote_start, r.quote_end)),
         )
-        for name, result, value_text, normalized, quote, q_start, q_end, _ in rows
+        for r in stored
     }
-    return DocFields(fields, text), max(row[7] for row in rows)
+    return DocFields(fields, text), max(r.run_id for r in stored)
 
 
 def document_needs_review(conn: psycopg.Connection, doc_id: str) -> bool:
@@ -419,7 +436,10 @@ def document_needs_review(conn: psycopg.Connection, doc_id: str) -> bool:
         " AND stage = ANY(%s) AND state = %s)",
         (doc_id, [Stage.READING, Stage.STRUCTURE], State.NEEDS_REVIEW),
     ).fetchone()
-    return bool(row and row[0])
+    if row is None:
+        return False
+    (needs_review,) = row
+    return bool(needs_review)
 
 
 def stored_status(conn: psycopg.Connection, doc_id: str) -> StoredStatus | None:
@@ -430,9 +450,13 @@ def stored_status(conn: psycopg.Connection, doc_id: str) -> StoredStatus | None:
         " GROUP BY extraction_run_id, checks_version, settings_sha256",
         (doc_id,),
     ).fetchall()
-    if len(rows) != 1 or rows[0][3] != len(FIELDS):
+    if len(rows) != 1:
         return None
-    return StoredStatus(rows[0][0], rows[0][1], rows[0][2])
+    (only,) = rows
+    run_id, checks_version, settings_sha, field_count = only
+    if field_count != len(FIELDS):
+        return None
+    return StoredStatus(run_id, checks_version, settings_sha)
 
 
 @dataclass(frozen=True)
@@ -448,6 +472,37 @@ class SkippedCheck:
     reason: str
 
 
+class CheckTotals(TypedDict):
+    checked: int
+    skipped: int
+    fields: dict[str, int]
+
+
+class CheckEntryJson(TypedDict):
+    document_id: str
+    state: str
+    reason: str | None
+    counts: dict[str, int]
+    violated: list[str]
+
+
+class CheckReportJson(TypedDict):
+    run_id: int | None
+    checks_version: str
+    documents: list[CheckEntryJson]
+    totals: CheckTotals
+
+
+class CheckSummaryJson(TypedDict):
+    checks_version: str
+    documents: int
+    stale: int
+    fields: dict[str, dict[str, int]]
+    total: dict[str, int]
+    decisions: dict[str, int]
+    system_changed: int
+
+
 @dataclass
 class CheckReport:
     """Result of one `check` command (contracts/cli.md «docreader check»)."""
@@ -457,15 +512,15 @@ class CheckReport:
     skipped: list[SkippedCheck] = dataclass_field(default_factory=list)
 
     @property
-    def totals(self) -> dict:
+    def totals(self) -> CheckTotals:
         fields = {s.value: 0 for s in FieldStatus}
         for doc in self.documents:
             for status, n in doc.counts.items():
                 fields[status] += n
         return {"checked": len(self.documents), "skipped": len(self.skipped), "fields": fields}
 
-    def to_json(self) -> dict:
-        entries: list[dict] = [
+    def to_json(self) -> CheckReportJson:
+        entries: list[CheckEntryJson] = [
             {"document_id": d.document_id, "state": "checked", "reason": None,
              "counts": d.counts, "violated": d.violated}
             for d in self.documents
@@ -694,7 +749,7 @@ class CheckSummary:
     decisions: dict[str, int]
     system_changed: int
 
-    def to_json(self) -> dict[str, object]:
+    def to_json(self) -> CheckSummaryJson:
         return {
             "checks_version": CHECKS_VERSION,
             "documents": self.documents,

@@ -18,7 +18,7 @@ from typing import Any, TypeVar
 
 import psycopg
 
-from docreader import catalog, gold, registry, textnorm
+from docreader import catalog, db, gold, registry, textnorm
 from docreader.config import inside_data_dir, relative_label
 from docreader.errors import UserError
 from docreader.ids import format_clause_id, format_document_id, parse_clause_id, parse_document_id
@@ -332,13 +332,12 @@ def current_sha256(conn: psycopg.Connection) -> str:
 
 
 def composition(conn: psycopg.Connection) -> Composition:
-    row = conn.execute(
+    row = db.fetch_row(conn.execute(
         "SELECT count(*), count(*) FILTER (WHERE kind = 'text'), "
         "count(*) FILTER (WHERE kind = 'table'), count(*) FILTER (WHERE kind = 'both'), "
         "count(*) FILTER (WHERE NOT has_answer), count(*) FILTER (WHERE false_premise), "
         "count(*) FILTER (WHERE has_answer AND cardinality(clause_keys) = 0) FROM gold_question"
-    ).fetchone()
-    assert row is not None
+    ))
     return Composition(*row)
 
 

@@ -13,18 +13,19 @@ import hashlib
 import io
 import json
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from docreader import (
     catalog,
+    db,
     outcomes,
     questions,
     registry,
@@ -83,7 +84,53 @@ def gold_fingerprint(gold: GoldValue | None) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
 
 
-def _check_sums(metrics: dict[str, Any], cases: Sequence[CaseRow]) -> None:
+class BlindSummary(TypedDict, total=False):
+    """`metrics` of a `gold_blind` record plus its id; older records may hold fewer keys."""
+
+    record: int
+    pairs: int
+    not_reviewed: int
+    same: int
+    differs: int
+    blind_only: int
+    reviewed_only: int
+    confirmed_pairs: int
+    confirmed_differs: int
+
+
+class ReviewTimeMetrics(TypedDict):
+    values: int
+    screen_seconds: int
+    page_seconds: int
+    screen_per_value: float
+    page_per_value: float
+    ratio: float
+
+
+class ReviewTimeRecord(ReviewTimeMetrics):
+    id: int
+    label: str
+
+
+class OverallMetrics(TypedDict):
+    counts: dict[str, int]
+    scored: int
+    shares: dict[str, float | None]
+
+
+class FieldMetrics(TypedDict):
+    field: str
+    counts: dict[str, int]
+    shares: dict[str, float | None]
+
+
+class FieldsMetrics(TypedDict):
+    overall: OverallMetrics
+    fields: list[FieldMetrics]
+    not_extracted: list[FieldMetrics]
+
+
+def _check_sums(metrics: Mapping[str, Any], cases: Sequence[CaseRow]) -> None:
     """The counts stored in `metrics` must equal a recount of the cases (SC-002, SC-004)."""
     counts = metrics.get("overall", {}).get("counts")
     if counts is None:
@@ -106,8 +153,8 @@ def write_record(
     gold_sha256: str | None,
     questions_sha256: str | None,
     reviewed_share: float | None,
-    blind_summary: dict[str, Any] | None,
-    metrics: dict[str, Any],
+    blind_summary: BlindSummary | None,
+    metrics: Mapping[str, Any],
     cases: Sequence[CaseRow],
     review_file: str | Callable[[int], str] | None,
     from_file: str | None,
@@ -119,7 +166,7 @@ def write_record(
     """
     _check_sums(metrics, cases)
     with conn.transaction():
-        row = conn.execute(
+        (record,) = db.fetch_row(conn.execute(
             "INSERT INTO eval_result (label, stage, provenance, gold_sha256, questions_sha256,"
             " reviewed_share, blind_summary, metrics, from_file)"
             " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
@@ -128,9 +175,7 @@ def write_record(
                 reviewed_share, None if blind_summary is None else Jsonb(blind_summary),
                 Jsonb(metrics), from_file,
             ),
-        ).fetchone()
-        assert row is not None
-        record = int(row[0])
+        ))
         path = review_file(record) if callable(review_file) else review_file
         if path is not None:
             conn.execute("UPDATE eval_result SET review_file = %s WHERE id = %s", (path, record))
@@ -150,13 +195,13 @@ def write_record(
 def record_review_time(
     conn: psycopg.Connection, settings: Settings, *,
     values: int, screen_seconds: int, page_seconds: int, label: str,
-) -> dict[str, Any]:
+) -> ReviewTimeRecord:
     """Write the SC-004 time measurement of the screen against the queue page (12e, R-9)."""
     if values < 1:
         raise UserError("--values: целое число значений, не меньше 1")
     if screen_seconds <= 0 or page_seconds <= 0:
         raise UserError("Время экрана и страницы должно быть больше нуля")
-    metrics: dict[str, Any] = {
+    metrics: ReviewTimeMetrics = {
         "values": values,
         "screen_seconds": screen_seconds,
         "page_seconds": page_seconds,
@@ -182,7 +227,7 @@ def reviewed_share(conn: psycopg.Connection) -> float | None:
     return reviewed / total if total else None
 
 
-def latest_blind_summary(conn: psycopg.Connection) -> dict[str, Any] | None:
+def latest_blind_summary(conn: psycopg.Connection) -> BlindSummary | None:
     """`metrics` of the latest `gold_blind` record, or None."""
     row = conn.execute(
         "SELECT id, metrics FROM eval_result WHERE stage = %s ORDER BY id DESC LIMIT 1",
@@ -190,8 +235,8 @@ def latest_blind_summary(conn: psycopg.Connection) -> dict[str, Any] | None:
     ).fetchone()
     if row is None:
         return None
-    summary: dict[str, Any] = dict(row[1])
-    summary["record"] = row[0]
+    record, stored = row
+    summary: BlindSummary = {**stored, "record": record}
     return summary
 
 
@@ -279,7 +324,7 @@ def _collect_rules(
             " AND EXISTS (SELECT 1 FROM clause WHERE document_id = %s)",
             (doc, doc),
         ).fetchone()
-        if not ready or not ready[0]:
+        if ready is None or not ready[0]:
             continue  # no text or no parse: the pairs have no result
         found = review._load_rules(conn, doc)
         for name in fields:
@@ -361,7 +406,7 @@ class FieldsRecord:
     review_file: str
     gold_version: str
     reviewed_share: float | None
-    blind: dict[str, Any] | None
+    blind: BlindSummary | None
 
 
 def gold_rows(conn: psycopg.Connection) -> tuple[dict[tuple[str, str], GoldValue], dict[
@@ -389,7 +434,7 @@ def _fields_of(
     }[field_set]
 
 
-def _metrics(totals: outcomes.Totals) -> dict[str, Any]:
+def _metrics(totals: outcomes.Totals) -> FieldsMetrics:
     def counts(c: outcomes.OutcomeCounts) -> dict[str, int]:
         return {o.value: c.counts[o] for o in Outcome}
 
@@ -500,14 +545,13 @@ def compare_fields(
         questions_sha256=None, reviewed_share=share, blind_summary=blind, metrics=metrics,
         cases=rows_out, review_file=write_review, from_file=from_label,
     )
-    review_file = conn.execute(
+    (review_file_name,) = db.fetch_row(conn.execute(
         "SELECT review_file FROM eval_result WHERE id = %s", (record,)
-    ).fetchone()
-    assert review_file is not None
+    ))
     return FieldsRecord(
         record=record, stage=stage.value, label=label,
         source="file" if from_file is not None else source, pairs=len(cases), totals=totals,
-        provenance=provenance, review_file=review_file[0], gold_version=gold_version,
+        provenance=provenance, review_file=review_file_name, gold_version=gold_version,
         reviewed_share=share, blind=blind,
     )
 
@@ -528,7 +572,7 @@ class ResultRow:
     gold_version: str | None  # the questions version for the search stages
     current_gold: bool
     reviewed_share: float | None
-    blind: dict[str, Any] | None
+    blind: BlindSummary | None
     metrics: dict[str, Any]
     review_file: str | None
     provenance: dict[str, Any]
@@ -670,7 +714,7 @@ def compare_records(conn: psycopg.Connection, a: int, b: int) -> CompareReport:
     return CompareReport(ra, rb, comparison)
 
 
-def blind_text(blind: dict[str, Any] | None) -> str:
+def blind_text(blind: BlindSummary | None) -> str:
     """«3 из 28» of the latest blind control, or an empty string."""
     if not blind or "confirmed_pairs" not in blind:
         return ""

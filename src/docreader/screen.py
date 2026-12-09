@@ -556,7 +556,8 @@ def document_open(
         row = registry.find_document(conn, seq)
     finally:
         conn.close()
-    assert row is not None  # show_document raised for an unknown document
+    if row is None:  # show_document raised for an unknown one: only a vanished row gets here
+        raise RuntimeError(f"document {document_id} disappeared while it was opened")
     try:
         copy = pageview.copy_state(settings, row)
     except UserError:  # the stored path leads out of the folder of copies (F-007)

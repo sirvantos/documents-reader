@@ -16,7 +16,7 @@ from typing import Any
 
 import psycopg
 
-from docreader import catalog, evaluation, gold, outcomes, values
+from docreader import catalog, db, evaluation, gold, outcomes, values
 from docreader.config import new_file_path, relative_label
 from docreader.errors import UserError
 from docreader.gold import SYSTEM_CONFIRMED_PATHS, GoldPath, GoldState
@@ -309,9 +309,9 @@ def blind_report(conn: psycopg.Connection, data_dir: Path, label: str) -> BlindR
         review_file=write_file,
         from_file=None,
     )
-    review_file = conn.execute(
+    (review_file,) = db.fetch_row(conn.execute(
         "SELECT review_file FROM eval_result WHERE id = %s", (record,)
-    ).fetchone()[0]  # type: ignore[index]  # row stored just above
+    ))
     return BlindReport(record, totals, review_file)
 
 

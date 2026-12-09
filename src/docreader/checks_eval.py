@@ -11,7 +11,7 @@ from typing import Any
 
 import psycopg
 
-from docreader import catalog, checks, outcomes
+from docreader import catalog, checks, db, outcomes
 from docreader.config import Settings, relative_label
 from docreader.errors import UserError
 from docreader.evaluation import (
@@ -142,8 +142,9 @@ def check_report(conn: psycopg.Connection, settings: Settings, *, label: str) ->
         blind_summary=latest_blind_summary(conn), metrics=metrics, cases=rows_out,
         review_file=write_review, from_file=None,
     )
-    row = conn.execute("SELECT review_file FROM eval_result WHERE id = %s", (record,)).fetchone()
-    assert row is not None
+    (review_file,) = db.fetch_row(
+        conn.execute("SELECT review_file FROM eval_result WHERE id = %s", (record,))
+    )
     return CheckReportRecord(
-        record, label, gold_version, metrics, no_gold, stale_count, row[0]
+        record, label, gold_version, metrics, no_gold, stale_count, review_file
     )

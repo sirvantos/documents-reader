@@ -20,7 +20,7 @@ import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from docreader import catalog, registry, values
+from docreader import catalog, db, registry, values
 from docreader.catalog import CatalogField, CatalogKind
 from docreader.config import new_file_path, relative_label
 from docreader.errors import UserError
@@ -490,13 +490,12 @@ def start_load(
 
     Call it inside the caller's transaction.
     """
-    row = conn.execute(
+    (load_id,) = db.fetch_row(conn.execute(
         "INSERT INTO gold_load (kind, file_name, file_sha256, gold_sha256, counts) "
         "VALUES (%s, %s, %s, %s, %s) RETURNING id",
         (kind, file_name, hashlib.sha256(file_bytes).hexdigest(), "0" * 64, Jsonb(counts)),
-    ).fetchone()
-    assert row is not None  # RETURNING gives one row
-    return row[0]
+    ))
+    return int(load_id)
 
 
 def finish_load(conn: psycopg.Connection, load_id: int, gold_sha256: str) -> None:

@@ -19,10 +19,12 @@ if TYPE_CHECKING:
     from docreader.blind import BlindReport
     from docreader.blind import PickReport as BlindPickReport
     from docreader.evaluation import (
+        BlindSummary,
         CompareReport,
         ExportReport,
         FieldsRecord,
         ResultRow,
+        ReviewTimeRecord,
         ShownCase,
         ShownRecord,
     )
@@ -209,7 +211,7 @@ def _provenance_short(record: FieldsRecord) -> str:
     return f"файл; {prov.get('source', '')}".rstrip("; ")
 
 
-def _blind_short(blind: dict | None) -> str:
+def _blind_short(blind: BlindSummary | None) -> str:
     if blind is None:
         return "слепой контроль: не проводился"
     return f"слепой контроль: запись {blind.get('record', '?')}"
@@ -679,7 +681,7 @@ def format_duration(seconds: int) -> str:
     return f"{minutes}:{secs:02d}"
 
 
-def render_review_time_text(record: dict) -> str:
+def render_review_time_text(record: ReviewTimeRecord) -> str:
     """Output of `review-time` for one record: durations and ratios, no contract text."""
     first = f"Запись {record['id']}: этап review_time"
     if record["label"]:
