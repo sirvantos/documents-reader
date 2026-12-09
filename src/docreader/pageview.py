@@ -19,7 +19,7 @@ from typing import Any
 import psycopg
 
 from docreader import pageimage, pdfpages, textnorm
-from docreader.config import Settings
+from docreader.config import Settings, copy_file
 from docreader.errors import UserError
 
 _RANGE = re.compile(r"^#\s*(\d+)\s*[-–—]\s*(\d+)\s*$")
@@ -272,7 +272,7 @@ def copy_state(settings: Settings, document: Mapping[str, Any]) -> str:
 
     ``document`` is a registry row (``sha256``, ``copy_path``); the hash is cached (R-8).
     """
-    copy = settings.data_dir / document["copy_path"]
+    copy = copy_file(settings, document["copy_path"])
     if not copy.is_file():
         return "missing"
     if _original_sha256(copy) != document["sha256"]:
@@ -395,7 +395,7 @@ def open_view(
     if not path.exists():
         temporary = path.with_suffix(".tmp.png")
         with _PDFIUM_LOCK:
-            pdf = pdfpages.open_pdf(settings.data_dir / copy_path)
+            pdf = pdfpages.open_pdf(copy_file(settings, copy_path))
             try:
                 pageimage.render_page(
                     pdf, shown, rotation, boxes, temporary, dpi=pageimage.DPI, turn=turn

@@ -22,7 +22,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from docreader import ocr_engines, runs, stages
-from docreader.config import RecognitionSettings, Settings
+from docreader.config import RecognitionSettings, Settings, copy_file
 from docreader.errors import EnvironmentProblem, UserError
 from docreader.ids import format_document_id
 from docreader.ocr import (
@@ -495,7 +495,10 @@ def _recognize_document(run: _Run, plan: _Plan, progress: Progress | None) -> Do
     dpi = settings.recognition.dpi
     entry = DocumentEntry(id=plan.id, scan_pages=len(plan.scan_pages))
     if plan.todo:
-        path = settings.data_dir / plan.copy_path
+        try:
+            path = copy_file(settings, plan.copy_path)
+        except UserError as exc:
+            raise DocumentError(str(exc)) from None
         if not path.is_file():
             raise DocumentError(f"файл копии не найден — проверьте docreader verify {plan.id}")
         try:

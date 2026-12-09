@@ -299,6 +299,24 @@ def inside_data_dir(path: Path, data_dir: Path, *, allow_root: bool = False) -> 
     return resolved
 
 
+def copy_file(settings: Settings, copy_path: str) -> Path:
+    """The document copy whose path the database stores, resolved inside the folder of copies.
+
+    Intake puts every copy in `originals_dir`; a stored path that leads anywhere else (`..`,
+    absolute, a link out, another file of the data folder) is `UserError`: nothing is opened
+    or deleted there (F-007, feature 15). The path is resolved: to delete a copy that is a
+    link, delete `data_dir / copy_path` after this check, not the returned target.
+    """
+    path = settings.data_dir / copy_path
+    try:
+        return inside_data_dir(path, settings.originals_dir)
+    except UserError:
+        raise UserError(
+            f"Копия документа записана в базе вне папки копий: {copy_path!r} — "
+            "документ не тронут"
+        ) from None
+
+
 def output_folder(folder: Path, env: Mapping[str, str] = os.environ) -> Path:
     """`folder` resolved, if it lies in the data folder of `env` (the folder itself counts).
 

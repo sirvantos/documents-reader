@@ -384,7 +384,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     from PIL import ImageDraw
 
     from docreader import db
-    from docreader.config import load_settings
+    from docreader.config import copy_file, load_settings
     from docreader.errors import EnvironmentProblem
     from docreader.ocr import render_page
     from docreader.pdfpages import open_pdf
@@ -432,7 +432,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         copy = db.fetch_row(
             conn.execute("SELECT copy_path FROM document WHERE id = %s", (doc_id,))
         )[0]
-        pdf = open_pdf(settings.data_dir / copy)
+        pdf = open_pdf(copy_file(settings, copy))
         try:
             for page in sorted(by_doc[doc_id]):
                 name = f"{doc_id}-p{page:03d}"

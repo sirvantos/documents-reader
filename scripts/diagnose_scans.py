@@ -374,7 +374,9 @@ def measure_document(
     row = conn.execute("SELECT copy_path FROM document WHERE id = %s", (doc_id,)).fetchone()
     if row is None:
         raise Stop(f"документ {doc_id} не найден — список: docreader list")
-    path = settings.data_dir / row[0]
+    from docreader.config import copy_file
+
+    path = copy_file(settings, row[0])
     if not path.is_file():
         raise Stop(f"нет копии {doc_id} — docreader verify {doc_id}")
     numbers = [

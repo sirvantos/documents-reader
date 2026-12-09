@@ -54,8 +54,8 @@ from docreader import (
     table_answer,
 )
 from docreader.checks import DecisionKind
-from docreader.config import Settings
-from docreader.errors import DocreaderError
+from docreader.config import Settings, inside_data_dir
+from docreader.errors import DocreaderError, UserError
 from docreader.ids import parse_document_id
 
 HOST = "127.0.0.1"
@@ -79,9 +79,14 @@ class _Launchable(Protocol):
     def launch(self, *args: Any, **kwargs: Any) -> Any: ...
 
 
+def uploads_root(settings: Settings) -> Path:
+    """The folder of every port's temp folder: browser uploads live only under it (F-005)."""
+    return settings.data_dir / "screen" / "tmp"
+
+
 def screen_temp_dir(settings: Settings, port: int) -> Path:
     """Gradio's folder for copies of served files: inside the data folder, one per port."""
-    return settings.data_dir / "screen" / "tmp" / str(port)
+    return uploads_root(settings) / str(port)
 
 
 def clear_temp_dir(settings: Settings, port: int) -> None:
@@ -209,9 +214,12 @@ class PageArea:
     next_place: bool
 
 
+PAGES_FOLDER = "pages"
+
+
 def page_images_dir(settings: Settings, port: int) -> Path:
     """Page images of the view: inside the screen's temp folder, cleared at start and stop."""
-    return screen_temp_dir(settings, port) / "pages"
+    return screen_temp_dir(settings, port) / PAGES_FOLDER
 
 
 def _kept(state: PageAreaState | None, message: str) -> PageArea:
@@ -537,7 +545,11 @@ def document_open(
     finally:
         conn.close()
     assert row is not None  # show_document raised for an unknown document
-    details = docview.build_details(shown, pageview.copy_state(settings, row))
+    try:
+        copy = pageview.copy_state(settings, row)
+    except UserError:  # the stored path leads out of the folder of copies (F-007)
+        copy = "missing"  # not opened there: for the screen the copy is not where it belongs
+    details = docview.build_details(shown, copy)
     return DocumentArea(
         table, page_show(settings, port, document_id, "", None, state), details
     )
@@ -968,6 +980,7 @@ _JOBS: dict[tuple[Path, str], screenjob.ProcessJob] = {}
 _JOBS_LOCK = threading.Lock()
 NOTHING_CHOSEN = "Выберите папку или PDF-файлы"
 NO_IDS = "Укажите ID документов, например D-0002"
+NOT_UPLOADED = "Файлы не из загрузки экрана не принимаются — выберите их заново"
 
 
 def process_job(settings: Settings) -> screenjob.ProcessJob:
@@ -997,12 +1010,28 @@ class IntakeTick:
     refresh: bool
 
 
-def _chosen_paths(*groups: Sequence[str] | None) -> list[Path]:
-    seen: dict[str, None] = {}
+def chosen_uploads(settings: Settings, *groups: Sequence[str] | None) -> list[Path]:
+    """The files chosen in the browser, each once, resolved inside the upload folders.
+
+    The paths come from the browser. Gradio puts each upload in a folder of its own,
+    `<port>/<hash>/<name>` under `uploads_root` (a folder upload keeps its subfolders below
+    `<hash>`); anything else — outside, a link out, a folder, a file directly in `<port>/`,
+    the page images in `<port>/pages/` — is `UserError` for the whole choice, so nothing
+    else is taken in or deleted (F-005). Every port's folder counts: one local user.
+    """
+    root = uploads_root(settings).resolve()
+    seen: dict[Path, None] = {}
     for group in groups:
         for item in group or ():
-            seen.setdefault(str(item), None)
-    return [Path(item) for item in seen]
+            try:
+                path = inside_data_dir(Path(item), root)
+            except UserError:
+                raise UserError(NOT_UPLOADED) from None
+            parts = path.relative_to(root).parts
+            if len(parts) < 3 or parts[1] == PAGES_FOLDER or not path.is_file():
+                raise UserError(NOT_UPLOADED)
+            seen.setdefault(path, None)
+    return list(seen)
 
 
 def _step(job: screenjob.ProcessJob, message: str | None) -> IntakeStep:
@@ -1014,7 +1043,10 @@ def intake_start(
 ) -> IntakeStep:
     """Take in the chosen folder files and PDFs and process them (FR-001, FR-003)."""
     job = process_job(settings)
-    paths = _chosen_paths(folder_files, files)
+    try:
+        paths = chosen_uploads(settings, folder_files, files)
+    except UserError as exc:
+        return _step(job, str(exc))
     if not paths:
         return _step(job, NOTHING_CHOSEN)
     return _step(job, job.start(screenjob.upload_request(paths), uploads=paths))
