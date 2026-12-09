@@ -1,0 +1,173 @@
+---
+description: "Task list for feature 15 (branch 021): code checks for security and duplication, review and lessons"
+---
+
+# Tasks: Проверка кода — безопасность и дублирование
+
+**Input**: Design documents from `specs/021-code-quality-review/`
+
+**Prerequisites**: [plan.md](plan.md), [spec.md](spec.md), [research.md](research.md),
+[data-model.md](data-model.md), [contracts/](contracts/), [quickstart.md](quickstart.md)
+
+**Tests**: требуются — SC-005 (каждый из 7 видов нарушений находится), FR-009 (поведение не
+изменилось); CLAUDE.md (test-first). Нарушения для проверок пишутся во временную папку теста
+(`tmp_path`), никогда — в код проекта.
+
+**Organization**: фазы по историям spec.md — US1 (безопасность, P1), US2 (дублирование, P1),
+US4 (ревью перед отметкой, P2), US3 (обзор и исправления, P2), US5 (уроки, P2). US4 идёт
+**до** US3 (plan.md «Порядок поставки»): исправления обзора уже проходят ревью. Общий каркас
+`codecheck.py` и снимок вывода «до» (его нужно снять до первой правки `src/`) — Phase 2.
+MVP — Phase 1–4.
+
+## Format: `[ID] [P?] [Story?] [model] Description`
+
+- **[P]**: можно параллельно (разные файлы, нет зависимости от незавершённых задач)
+- **[Story]**: история spec.md (US1…US5)
+- **[model]** (CLAUDE.md, «Model routing»; аналитик может поменять до начала implement):
+  `[opus]` — главная сессия сама, тесты и код; `[sonnet]` — `implementer`, тесты к задаче
+  пишет главная сессия заранее отдельной задачей `[opus]`, исполнитель их не меняет;
+  `[haiku]` — механическая задача, `implementer` с `model: "haiku"`; `[analyst]` — аналитик.
+- Задача, не прошедшая ревью, получает новую метку прямо здесь (CLAUDE.md).
+- **С T022 (US4)** каждая задача, меняющая код, скрипты, схему или тесты, до `[X]` проходит
+  ревью отдельным проверяющим (FR-010); строка задачи дополняется «Ревью: кто — находки —
+  что сделано».
+
+## Phase 1: Setup
+
+- [ ] T001 [opus] Baseline time of the code check (SC-003, quickstart А4): on commit `c8f395b`, with nothing else running on the server, `time scripts/check.sh` once; record real/user time, test count and the commit in `specs/021-code-quality-review/research.md` R-4 (replace «Точный замер … — задача фичи» with the numbers)
+
+---
+
+## Phase 2: Foundational (Blocking Prerequisites)
+
+**Purpose**: снимок вывода команд «до» (раньше любой правки `src/`) и каркас `codecheck.py`, на котором стоят US1 и US2.
+
+- [ ] T002 [P] [opus] Tests first in `tests/unit/test_compare_outputs.py` (no database; pure functions of `scripts/compare_outputs.py`): `normalize(text, ctx)` replaces the temp data-folder path, ISO times, durations («12,3 с», «0:03:30»), run numbers («запуск 17», `"run_id": 17`), `git describe` version and database name with fixed labels and leaves everything else byte-for-byte; `compare(before, after)` returns no differences for equal snapshots and names the command and the first differing line otherwise; the snapshot format round-trips (command line, exit code, output) — research R-5, data-model §8
+- [ ] T003 [sonnet] `scripts/compare_outputs.py` (research R-5): `--snapshot FILE` / `--compare FILE`, `--repo PATH` (run `uv run --project PATH docreader …` so the «before» snapshot can use a `git worktree` of the base commit); creates a throwaway database `docreader_test_compare_<pid>` (refuses any database name without the `docreader_test_` prefix and any `DOCREADER_DATA_DIR` inside the repository or under `~/docreader-data`) and a temp data folder, sets `DOCREADER_FORBID_MODELS=1`; fills it without models — `make_check_contracts` → `add`, `read`, `parse`, field values as `scripts/demo_review.py` does (`insert_extraction`, `_make_values_parseable`), `check`; runs `list`, `show`, `text`, `outline`, `clause` (with and without `--own`), `fields`, `check summary`, `eval template` (file content), `process` (exit 2 at extraction) in text and `--json` where the command has it; normalizes; drops the database in `finally`; exit 0 equal / 1 different / 2 refused — make T002 pass; then run it once against the branch and fix what a real run shows
+- [ ] T004 [opus] Snapshot «before» (FR-009, quickstart А5): `git worktree add $TMP/base c8f395b`; `uv run python scripts/compare_outputs.py --repo $TMP/base --snapshot $TMP/before.txt`; immediately `--compare $TMP/before.txt` on the branch → equal (the script itself is stable); keep `$TMP/before.txt` outside the repository until T040; record the base commit and the snapshot's SHA-256 in `specs/021-code-quality-review/research.md` R-5
+- [ ] T005 [P] [opus] Tests first in `tests/unit/test_codecheck.py`, the skeleton part (contracts/codecheck-cli.md): config read from `--config` (`paths`, `test_paths`, `duplicate_tokens`, `network_modules`, `writer_modules`; missing section, wrong type or an empty reason in a table → exit 2 with a Russian message); files walked only under `paths` and `test_paths`; output line format `путь:строка:столбец: КОД текст`, final line `== codecheck: N находок` / `== codecheck: находок нет`, exit 0/1; **DR301** — `# noqa` without codes, `# noqa: S608` with no text after the codes, `# type: ignore` / `# type: ignore[index]` without a reason in `src`-like paths → found; `# noqa: S608 — константы кода` and `# type: ignore[index]  # fetchone after INSERT … RETURNING` → accepted; in `test_paths` a reasonless `# noqa: E402` is ignored but a reasonless `# noqa: S105` or `# noqa: DR101` is found (FR-013, data-model §2); `--exceptions` lists every inline exception (place, codes, reason) and the rule-level ones from `pyproject.toml` with their reasons (FR-004)
+- [ ] T006 [sonnet] `scripts/codecheck.py` skeleton (stdlib only: `ast`, `tokenize`, `tomllib`, `argparse`): config, file walk, comment scanning with `tokenize`, DR301, `--exceptions`, output and exit codes; checks are functions registered in one list so US1/US2 add theirs — make T005 pass. Add `[tool.codecheck]` to `pyproject.toml` with `paths = ["src", "scripts"]`, `test_paths = ["tests"]`, `duplicate_tokens = 100`, empty `network_modules` / `writer_modules`; give reasons to the four reasonless `# type: ignore` in `src/docreader/questions.py:425`, `src/docreader/cli.py:137`, `src/docreader/gold.py:530`, `src/docreader/blind.py:309` (research R-2)
+
+**Checkpoint**: снимок «до» снят; `codecheck.py` проверяет причины исключений и выводит их список.
+
+---
+
+## Phase 3: User Story 1 — проверка безопасности (Priority: P1) 🎯 MVP
+
+**Goal**: обычная проверка кода находит пять видов небезопасных мест и называет файл, строку и причину; исключение — только с причиной.
+
+**Independent Test**: внесённое во временную папку нарушение каждого вида найдено (`tests/unit/test_codecheck.py`, `tests/unit/test_ruff_security.py`); код проекта проходит.
+
+- [ ] T007 [P] [US1] [opus] Tests first in `tests/unit/test_ruff_security.py`: ruff run as a subprocess with `--config pyproject.toml` of the project on files written into `tmp_path` under `src/…`-like and `tests/…`-like paths: SQL from an f-string with a variable → `S608` (`src`); `subprocess.run(cmd_from_input, shell=True)` → `S602`/`S603`; `password = "hunter2"` → `S105` in both `src` and `tests`; `assert` in `tests` → nothing; `S608` in `tests` → nothing (per-file-ignores); `# noqa: S608 — причина` → nothing (FR-001, FR-013, SC-005)
+- [ ] T008 [US1] [opus] `pyproject.toml` `[tool.ruff.lint]`: add `S` to `select`; `S101`, `S311` to `ignore`, each with a comment giving the reason of research R-1; `external = ["DR"]`; `per-file-ignores` for `tests/**` — every `S` code found in tests except `S105`, `S106`, `S107`, one by one, with the reason «правила тестов мягче (уточнение 2)». Make `uv run ruff check .` pass: each remaining finding in `src` and `scripts` (10 + 3 `S608`, `S607` in `src/docreader/runs.py`, `S603`/`S607` in scripts) gets `# noqa: КОД — причина` with its real reason (SQL from code constants — name the constant; `git describe` — fixed program, no input) or, if the reason is not yet clear, «до обзора (фича 15)» — such ones are settled in T026. Make T007 pass
+- [ ] T009 [US1] [opus] Tests first in `tests/unit/test_codecheck.py`, the network and secrets part: **DR101** `"https://api.example.org/v1"` in `src` and in `tests` → found; `"http://127.0.0.1:8080"`, `"http://localhost"`, `"http://[::1]:9"` → not; **DR102** `httpx2.Client(...)`, `openai.OpenAI(...)`, `socket.create_connection(...)`, `urllib.request.urlopen(...)`, `smtplib.SMTP(...)` in a module not in `network_modules` → found; the same in a listed module → not; **DR103** `subprocess.run(["scp", f, dest])`, `subprocess.run("curl …", shell=True)`, `os.system("rsync …")` → found, `subprocess.run(["git", "describe"])` → not; **DR106** a `-----BEGIN OPENSSH PRIVATE KEY-----` block, `"sk-…"` / `"ghp_…"` / `"AKIA…"` token-shaped strings → found; each with `# noqa: КОД — причина` → accepted, without reason → DR301 (SC-005, research R-2)
+- [ ] T010 [US1] [opus] DR101, DR102, DR103, DR106 in `scripts/codecheck.py` (privacy guards — critical, CLAUDE.md) — make T009 pass; fill `network_modules` in `pyproject.toml`: `docreader/llm.py`, `docreader/embedding.py`, `docreader/reranker.py` («к модели только по петлевому адресу, `config.is_local_model_url`»), `docreader/screen.py` («проба свободного порта на 127.0.0.1») — each reason checked against the code; run on the project: every finding gets a real exception reason or «до обзора (фича 15)» (`scripts/export_samples_04.py` `scp` — «до обзора (фича 15)», research R-2)
+- [ ] T011 [US1] [opus] Tests first in `tests/unit/test_codecheck.py` and `tests/unit/test_config.py`, the paths part: **DR104** `Path(p).write_text(…)`, `open(p, "w")`, `shutil.copy2`, `p.unlink()`, `p.mkdir()` in a `src` module not in `writer_modules` → found, in a listed module → not, `open(p)` (read) → not; **DR105** `path.resolve().relative_to(data_dir.resolve())` / `.is_relative_to(settings.data_dir…)` outside `config.py` → found; `config.inside_data_dir(path, data_dir)` returns the resolved path when it is inside (and not the folder itself unless allowed by a flag) and raises `UserError` with a Russian reason otherwise, symlinks resolved (FR-001 «путь из внешнего ввода без проверки против папки данных»)
+- [ ] T012 [US1] [opus] DR104, DR105 in `scripts/codecheck.py`; `inside_data_dir` in `src/docreader/config.py` — make T011 pass; fill `writer_modules` in `pyproject.toml` with the 15 modules of research R-2, each with the reason read from its code (where the path comes from and what checks it); run on the project: the seven own «inside the data folder» checks (`evaluation.py` ×2, `cli.py`, `questions.py` ×3, `recognition_eval.py`, `review.py`, `check_queue.py`) get `# noqa: DR105 — до обзора (фича 15)` — replacing them is a fix of US3 (behaviour must be compared)
+- [ ] T013 [US1] [haiku] `scripts/check.sh`: after `== mypy` add `echo "== codecheck"` and `uv run python scripts/codecheck.py`; `compose.yaml` service `lint`: command `/opt/venv/bin/ruff check . && /opt/venv/bin/mypy && /opt/venv/bin/python scripts/codecheck.py`; update the header comment of `check.sh` (contracts/codecheck-cli.md «Шаг в обычной проверке кода»); run `scripts/check.sh -x -q` and `docker compose run --rm lint` (FR-006)
+
+**Checkpoint**: проверка безопасности в `check.sh` и `lint`; код проекта проходит; все известные места — с причиной или «до обзора».
+
+---
+
+## Phase 4: User Story 2 — поиск дублирования (Priority: P1) 🎯 MVP
+
+**Goal**: проверка называет оба места и длину каждого повтора не короче порога; порог и доля — по замеру до исправлений.
+
+**Independent Test**: скопированная во временной папке функция найдена в обоих местах; код проекта проходит; замер записан.
+
+- [ ] T014 [P] [US2] [opus] Tests first in `tests/unit/test_codecheck.py`, the duplicates part (threshold set low in a test config): a function copied into a second module → one DR201 line naming both places with lines and the token count; the copy with renamed variables and changed string literals → still found (names and literals normalized, research R-3); two copies inside one file → found; a copy shorter than the threshold → not; comments, docstrings and import lines do not count; `# noqa: DR201 — причина` on any line of the fragment in either place → not reported, without reason → DR301; files of `test_paths` are not searched (FR-013); `--duplicates` prints threshold, pairs (with and without exception) and the share of tokens of `paths` in a duplicate (data-model §4)
+- [ ] T015 [US2] [sonnet] DR201 and `--duplicates` in `scripts/codecheck.py`: tokenize, drop comments, docstrings, import lines; NAME (not keyword) → one symbol, STRING/f-string parts → one, NUMBER → one; windows of `duplicate_tokens`; merge overlapping windows on the same diagonal into one pair; report first line–last line of each place; the share as in data-model §4 — make T014 pass (scratch probe `dupprobe.py` of research R-3 shows the approach; write it anew, typed, ruff- and mypy-clean)
+- [ ] T016 [US2] [opus] Measure before fixes (FR-007, SC-002): on the branch with no `src` change since `c8f395b` except T006/T008/T010/T012 annotations, `uv run python scripts/codecheck.py --duplicates` with `duplicate_tokens` 80, 100, 150 (pairs, share, time); choose the threshold (proposal 100, research R-3) and record the choice and all three measures in research R-3 and in `pyproject.toml` (`duplicate_tokens`, comment with the date and the measure); every pair above the threshold gets `# noqa: DR201 — до обзора (фича 15)` on one line of one place so that `scripts/check.sh` passes; the list of pairs goes into the review (T027)
+
+**Checkpoint (MVP)**: обе проверки в обычной проверке кода, замер записан, код проходит. Проверка: quickstart А1–А2, `docker compose run --rm lint`.
+
+---
+
+## Phase 5: User Story 4 — ревью перед отметкой задачи (Priority: P2)
+
+**Goal**: до `[X]` задача с кодом проходит ревью отдельным проверяющим с навыком ревью проекта; со схемой и SQL — проверяющим по базе.
+
+**Independent Test**: на первой задаче исправления US3 строка задачи содержит ревью (кто, находки, что сделано) до `[X]` (quickstart А8).
+
+- [ ] T017 [P] [US4] [opus] `.claude/skills/docreader-review/SKILL.md` per contracts/review-skill.md (FR-017): frontmatter `name`, `description`; sections «Before you start», «Scope», «Check first», «Project documents win», «Report»; references to `CLAUDE.md` «Data privacy»/«Machines» and `docs/tech-context.md` «Правила кода», not copies; forbids the data folder, `tests/samples/`, writing `tests/recordings/`, sending code outside; ≤ ~80 lines
+- [ ] T018 [P] [US4] [opus] Tests first in `tests/unit/test_skill_overrides.py` (research R-9): parse the list of restorable overrides in `CLAUDE.md` «Model routing»; each listed skill file under `.claude/skills/` has its listed frontmatter fields (`model: fable`, `context: fork`, `background: false` where listed) and, where listed, a paragraph starting «**Project override (documents-reader):**»; every such paragraph in `.claude/skills/speckit-*/SKILL.md` is listed; `.claude/skills/docreader-review/SKILL.md` exists and is not a `speckit-*` skill. Fails now on the not-yet-listed implement override (T019)
+- [ ] T019 [US4] [opus] The rule «review before `[X]`» (FR-010, research R-7): `CLAUDE.md` «Model routing», the `/speckit.implement` bullet — before marking a task `[X]` the main session gives the task's diff (tests and code together, or the group of tasks handed over together) to `ecc:python-reviewer`, plus `ecc:database-reviewer` when the diff touches `src/docreader/migrations/` or SQL, plus `ecc:security-reviewer` when it touches `config.py`, `guards.py`, `network_modules`, `writer_modules` or intake; each prompt starts with «read `.claude/skills/docreader-review/SKILL.md` first»; findings fixed in the task or written with a reason in its `tasks.md` line; tasks changing only documents are not reviewed; `ecc:*` skills and agents are never edited, `ecc:astra-review` never used (FR-011). Rewrite the restorable-overrides sentence of «Model routing» as a list (clarify frontmatter + step 5 paragraph, analyze frontmatter, implement paragraph). `.claude/skills/speckit-implement/SKILL.md`: paragraph «**Project override (documents-reader):** …» at the step where tasks are marked `[X]`, pointing to CLAUDE.md. `.claude/agents/implementer.md`: one line — the coordinating session will have the code reviewed before `[X]`; report what you are unsure of. Make T018 pass
+- [ ] T020 [US4] [opus] Try the rule on T017–T019 themselves: they change no code, so no review is needed — record that in their lines; then review T014–T016 (`scripts/codecheck.py` DR201 part) with `ecc:python-reviewer` and the skill as the first real run; fix or record findings in T015's line; note in research R-7 what the run took (agents, time)
+
+**Checkpoint**: правило действует; дальнейшие задачи с кодом отмечаются только после ревью.
+
+---
+
+## Phase 6: User Story 3 — обзор уже написанного кода и исправления (Priority: P2)
+
+**Goal**: список находок по безопасности, дублированию, устройству модулей и потерям ошибок с решениями аналитика; выбранное исправлено, поведение не изменилось.
+
+**Independent Test**: `review.md` — каждая находка с решением; `compare_outputs.py --compare` — различий нет; `scripts/check.sh` проходит (quickstart А5, А7).
+
+- [ ] T021 [US3] [opus] Run the review (research R-6, FR-011): five agents in parallel, each prompt starting with «read `.claude/skills/docreader-review/SKILL.md` first» and naming its scope — `ecc:security-reviewer` (FR-001 kinds over `src/` and `scripts/`, the `writer_modules` reasons, the «до обзора» exceptions of T008/T010/T012), `ecc:python-reviewer` (all `src/`), `ecc:architect` (module structure: `render.py`, `cli.py`, `evaluation.py`, SQL across modules, the «pick — load» pairs `blind.py`/`highlight_eval.py`/`check_queue.py`), `ecc:database-reviewer` (SQL, migrations, transactions per «Правила кода»), `ecc:silent-failure-hunter` (principle VII); input — the output of `uv run ruff check . --select S --no-cache` without noqa (`--ignore-noqa`) and `uv run python scripts/codecheck.py --duplicates`. No other reviewers
+- [ ] T022 [US3] [opus] Write `specs/021-code-quality-review/review.md` per contracts/review-record.md: header (date, commit, reviewers and scopes, the T016 measure, counts by kind and severity); table «Находки» — all check findings grouped by cause, the agents' findings merged when the same, severity of security findings by the FR-008 scale («высокая — через внешний ввод (аргументы команды, поля экрана, содержимое файла договора) можно добиться, чтобы данные ушли с машины, …»), advice against the constitution or `docs/tech-context.md` marked «отклонена» with the document and clause (FR-012); empty «Решение» for the analyst
+- [ ] T023 [US3] [analyst] Decide on every finding in `review.md` (исправить / оставить с причиной); the session may ask in chat with `AskUserQuestion` grouped by kind and write the answers; no high-severity finding left without a decision (SC-001)
+- [ ] T024 [US3] [opus] Turn the decisions into fix tasks: append Phase 6a «Исправления по обзору» to this `tasks.md` (IDs from T050 on), one task per group of related findings, each with its findings `F-…`, files, model tag by «Model routing» (privacy guards, SQL and decision rules — `[opus]`), tests first where behaviour could change, the review line requirement; fill «Задача» in `review.md`. Every «до обзора (фича 15)» exception is covered: by a fix task or by a «оставить» decision whose reason replaces it (T026)
+- [ ] T025 [US3] Execute Phase 6a (the tasks appended by T024), each with review before `[X]` (Phase 5)
+- [ ] T026 [US3] [opus] Settle exceptions: no «до обзора (фича 15)» left in the repository (`grep -rn "до обзора (фича 15)" src scripts tests pyproject.toml` — empty); every remaining exception reason matches the decision in `review.md`; `uv run python scripts/codecheck.py --exceptions` reviewed against `review.md`
+- [ ] T027 [US3] [opus] Prove behaviour unchanged (FR-009): `uv run python scripts/compare_outputs.py --compare $TMP/before.txt` → no differences (a difference is a fix error: revert that fix, not the snapshot); `scripts/check.sh` passes; `uv run python scripts/codecheck.py --duplicates` after fixes — record in `review.md` «Итог» and research R-3 (pairs without exception 0, share ≤ before; SC-002); counts of fixed, left, rejected (SC-001)
+
+**Checkpoint**: обзор закрыт, исправления сделаны, поведение подтверждено.
+
+---
+
+## Phase 7: User Story 5 — уроки обзора в правилах работы агентов (Priority: P2)
+
+**Goal**: у каждого рода исправленных находок — урок с решением аналитика или причина, почему он не нужен; принятые внесены туда, где агенты их прочтут, и не потеряются при обновлении Spec Kit.
+
+**Independent Test**: таблица «Уроки» `review.md` полна; принятые внесены (файл и коммит); `tests/unit/test_skill_overrides.py` проходит (quickstart А7).
+
+- [ ] T028 [US5] [opus] Draft lessons (FR-014): table «Уроки» in `review.md` per contracts/review-record.md — for each kind of fixed findings: why it appeared (which rule was missing or unclear, looking at the code history `git log -S` where useful), the lesson in one or two sentences, the place; a lesson a program can check is proposed as a `codecheck` or ruff rule; a place `speckit-*` only with an entry in the restorable list; a lesson touching principles I or III, or against the constitution — not proposed, the conflict written (spec Edge Cases)
+- [ ] T029 [US5] [analyst] Decide on every lesson (принять / не нужен с причиной); for a constitution lesson — explicit owner decision with date and reason (FR-016)
+- [ ] T030 [US5] [opus] Tests first for every accepted lesson placed as a check rule: a new case in `tests/unit/test_codecheck.py` (violation found, exception with reason accepted), failing before the rule
+- [ ] T031 [US5] [opus] Apply accepted lessons (FR-015): check rules in `scripts/codecheck.py` / `pyproject.toml` (make T030 pass, run on the project); text lessons into `docs/tech-context.md` «Правила кода», `CLAUDE.md`, `.claude/agents/implementer.md`, `.claude/skills/speckit-*/SKILL.md` as «**Project override (documents-reader):**» paragraphs with an entry in the CLAUDE.md restorable list, `.claude/skills/docreader-review/SKILL.md` section «Check first» one line each with `L-NN`; nothing under `~/.claude` or any `ecc:*` file; fill «Внесено» (file, commit) in `review.md`; `uv run pytest tests/unit/test_skill_overrides.py` passes
+- [ ] T032 [US5] [opus] Only if T029 accepted a constitution lesson: amend `.specify/memory/constitution.md` in its own commit — the rule, date, reason, version by «Изменение конституции» (MINOR for a new rule, PATCH for a clarification), «Последнее изменение»; principles I and III untouched; update references in `CLAUDE.md` if any
+
+**Checkpoint**: уроки внесены; следующая фича работает по ним.
+
+---
+
+## Phase 8: Polish & Cross-Cutting Concerns
+
+- [ ] T033 [P] [opus] `docs/tech-context.md`: «Правила кода» — new item «Проверки безопасности и дублирования»: ruff `S` and `codecheck.py` (codes DR101–DR106, DR201, DR301), exception syntax `# noqa: КОД — причина`, `writer_modules`/`network_modules`, `config.inside_data_dir`, the threshold with the before/after measure; «Карта фич» row 15 — done (plan `specs/021-code-quality-review/`), quickstart status; move the review skill's «принятые уроки» link from `review.md` to «Правила кода» (contracts/review-skill.md)
+- [ ] T034 [P] [haiku] `CLAUDE.md` «Commands»: `uv run python scripts/codecheck.py [--exceptions] [--duplicates]` (part of `scripts/check.sh`; output may be sent — code only) and `uv run python scripts/compare_outputs.py --snapshot|--compare FILE [--repo PATH]` (synthetic data, throwaway `docreader_test_*` database; dev server); `scripts/check.sh` line — «tests, ruff, mypy and codecheck»
+- [ ] T035 [opus] Time after (SC-003, quickstart А4): `time scripts/check.sh` with nothing else running; compare with T001 (≤ +20%); record in research R-4
+- [ ] T036 [opus] Quickstart А1–А8 on the dev server; `docker compose run --rm lint` and `docker compose run --rm tests` (FR-006, А6); record «Итоги А» in `specs/021-code-quality-review/quickstart.md`; remove the `git worktree` of T004 and the snapshot
+- [ ] T037 [analyst] Quickstart Б1 on the Mac: `git pull`, `scripts/check.sh` passes (tests, ruff, mypy, codecheck); send the last lines
+
+---
+
+## Dependencies & Execution Order
+
+- T001 first (quiet server). T002 → T003 → T004 (before any `src/` change by T006+). T005 → T006.
+- US1: T007 ∥ T009 ∥ T011 after T006; T008 after T007; T010 after T009; T012 after T011; T013 after T008, T010, T012.
+- US2: T014 after T006 (∥ US1 tests); T015 after T014 and T013 (the same `codecheck.py` — after the US1 parts); T016 after T015.
+- US4: T017 ∥ T018 after Phase 4; T019 after T018; T020 after T017, T019.
+- US3: T021 after T020; T022 → T023 → T024 → T025 → T026 → T027.
+- US5: T028 after T027; T029 → T030 → T031 → T032.
+- Polish: T033, T034 after T031; T035 after T033–T034; T036 after T035; T037 after T036.
+
+## Parallel Example
+
+```text
+Phase 2:  T002 → T003 → T004   ∥   T005 → T006
+US1:      T007 [opus] ruff tests  ∥  T009 [opus] network tests  ∥  T011 [opus] path tests
+US2:      T014 [opus] duplicate tests alongside US1 tests (same test file — different test functions; write in one session)
+US4:      T017 [opus] review skill  ∥  T018 [opus] overrides test
+US3:      T021 — five review agents in parallel
+```
+
+## Implementation Strategy
+
+1. Phase 1–2: замер времени, снимок «до», каркас `codecheck.py`.
+2. Phase 3–4 (MVP): проверки безопасности и дублирования в `check.sh` и `lint`, замер — quickstart А1–А3.
+3. Phase 5: ревью перед отметкой — до первого исправления.
+4. Phase 6: обзор, решения аналитика, исправления с ревью, сравнение вывода.
+5. Phase 7: уроки, решения аналитика, внесение.
+6. Phase 8: документы, замер времени после, quickstart А на сервере, Б — аналитик на Mac.
