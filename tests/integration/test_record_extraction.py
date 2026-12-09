@@ -49,7 +49,7 @@ def _record_databases(database_url: str) -> list[str]:
 
 
 def test_records_one_variant(tmp_path: Path, synthetic: Path, database_url: str, capsys) -> None:
-    pdf = make_pdfs.make_extraction_contract(synthetic / "out" / "base.pdf", "base")
+    pdf = make_pdfs.make_extraction_contract(synthetic / "out" / "base.pdf", "base", truth=True)
     recordings = tmp_path / "recordings"
     model = ScriptedModel(answer())
 
@@ -78,7 +78,7 @@ def test_records_one_variant(tmp_path: Path, synthetic: Path, database_url: str,
 def test_every_attempt_is_recorded(
     tmp_path: Path, synthetic: Path, database_url: str
 ) -> None:
-    pdf = make_pdfs.make_extraction_contract(synthetic / "out" / "base.pdf", "base")
+    pdf = make_pdfs.make_extraction_contract(synthetic / "out" / "base.pdf", "base", truth=True)
     recordings = tmp_path / "recordings"
     model = ScriptedModel("не JSON", answer())
     assert _record([pdf], synthetic, recordings, database_url, model) == 0
@@ -91,7 +91,7 @@ def test_every_attempt_is_recorded(
 
 def test_two_variants_two_files(tmp_path: Path, synthetic: Path, database_url: str) -> None:
     paths = [
-        make_pdfs.make_extraction_contract(synthetic / "out" / f"{v}.pdf", v)
+        make_pdfs.make_extraction_contract(synthetic / "out" / f"{v}.pdf", v, truth=True)
         for v in ("base", "injection")
     ]
     recordings = tmp_path / "recordings"
@@ -103,7 +103,7 @@ def test_two_variants_two_files(tmp_path: Path, synthetic: Path, database_url: s
 def test_recording_replays_through_the_pipeline(
     tmp_path: Path, synthetic: Path, database_url: str, cli, db, use_model
 ) -> None:
-    pdf = make_pdfs.make_extraction_contract(synthetic / "out" / "base.pdf", "base")
+    pdf = make_pdfs.make_extraction_contract(synthetic / "out" / "base.pdf", "base", truth=True)
     recordings = tmp_path / "recordings"
     assert _record([pdf], synthetic, recordings, database_url, ScriptedModel(answer())) == 0
 

@@ -31,7 +31,8 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from docreader import cli, llm
-from docreader.config import ExtractionSettings, is_local_model_url
+from docreader.config import ExtractionSettings, _check_local_database, is_local_model_url
+from docreader.errors import EnvironmentProblem
 from docreader.guards import FORBID_MODELS_ENV, models_forbidden
 from tests.fakes.llm import request_sha256
 
@@ -66,6 +67,13 @@ def check_environment(
             f"Не задана {TEST_DB_ENV} — нужна локальная PostgreSQL с правом CREATEDB "
             "для временной базы записи"
         )
+    try:  # the same check as tests/conftest.py: CREATE / DROP DATABASE only on this machine
+        _check_local_database(database_url, env)
+    except EnvironmentProblem:
+        raise RecordingRefused(
+            f"{TEST_DB_ENV} — база не на этой машине; временная база записи создаётся только "
+            "в локальной PostgreSQL (Unix-сокет, localhost, 127.0.0.1 или ::1; PGHOST тоже)"
+        ) from None
     base_url, transport_factory = check_model_environment(env, transport_factory)
     return RecordingEnvironment(database_url, base_url, transport_factory)
 
@@ -169,6 +177,15 @@ class Workspace:
     env: dict[str, str]
 
 
+def settings_toml(base_url: str) -> str:
+    """The throwaway `settings.toml`: the address as a TOML basic string, so no character of
+    it can add keys (F-010). JSON escaping is TOML escaping, but for two things: characters
+    beyond the BMP stay as they are (JSON would write surrogates, which TOML forbids) and
+    DEL is escaped (JSON leaves it raw, which TOML forbids)."""
+    quoted = json.dumps(base_url, ensure_ascii=False).replace("\x7f", "\\u007f")
+    return f"[extraction]\nbase_url = {quoted}\n"
+
+
 @contextlib.contextmanager
 def throwaway_workspace(database_url: str, base_url: str) -> Iterator[Workspace]:
     """A database `docreader_record_<pid>` and a temporary data dir with `[extraction]
@@ -180,9 +197,7 @@ def throwaway_workspace(database_url: str, base_url: str) -> Iterator[Workspace]
     try:
         with tempfile.TemporaryDirectory(prefix="docreader-record-") as tmp:
             data_dir = Path(tmp)
-            (data_dir / "settings.toml").write_text(
-                f'[extraction]\nbase_url = "{base_url}"\n', encoding="utf-8"
-            )
+            (data_dir / "settings.toml").write_text(settings_toml(base_url), encoding="utf-8")
             record_url = make_conninfo(database_url, dbname=name)
             env = {"DOCREADER_DATA_DIR": str(data_dir), "DOCREADER_DATABASE_URL": record_url}
             with environment(env):

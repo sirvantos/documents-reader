@@ -37,7 +37,7 @@ from docreader import extraction_prompt
 from docreader.config import ExtractionSettings, load_settings
 from tests.fakes.llm import RECORDINGS_DIR, request_sha256, write_recording
 from tests.synthetic import make_pdfs
-from tests.synthetic.record_recognition import RefusedPath, check_paths
+from tests.synthetic.record_recognition import RefusedPath, check_pdfs
 from tests.synthetic.recording import (
     BASE_URL_ENV,
     TEST_DB_ENV,
@@ -157,7 +157,7 @@ def main(
 ) -> int:
     args = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
     try:
-        paths = check_paths(args.paths, synthetic_dir)  # before anything else is loaded
+        paths = check_pdfs(args.paths, synthetic_dir)  # before anything else is loaded
     except RefusedPath as exc:
         print(str(exc), file=sys.stderr)
         return 1

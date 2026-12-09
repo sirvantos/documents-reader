@@ -40,6 +40,11 @@ REPO_ROOT = SYNTHETIC_DIR.parents[1]
 RECORDINGS_DIR = REPO_ROOT / "tests" / "recordings" / "13-scan-recognition"
 TURNS = (0, 90, 180, 270)
 REFUSED = "записываются только синтетические файлы из tests/synthetic/"
+COMPANION = ".truth.json"
+NO_COMPANION = (
+    f"записываются только PDF генератора: рядом нет файла <имя>{COMPANION} "
+    "(сделайте файл генератором из tests/synthetic/)"
+)
 
 EngineFactory = Callable[[RecognitionSettings, Path], RecognitionEngine]
 
@@ -60,6 +65,29 @@ def check_paths(paths: Sequence[str | Path], synthetic_dir: Path = SYNTHETIC_DIR
     return checked
 
 
+def check_pdfs(paths: Sequence[str | Path], synthetic_dir: Path = SYNTHETIC_DIR) -> list[Path]:
+    """`check_paths`, and each PDF has the companion its generator writes (F-009): a file
+    inside tests/synthetic/ (a link out refused), JSON naming a variant that is a file name.
+    A real PDF put under tests/synthetic/ by hand has none. RefusedPath otherwise."""
+    checked = check_paths(paths, synthetic_dir)
+    root = synthetic_dir.resolve()
+    for raw, path in zip(paths, checked, strict=True):
+        if not _companion_ok(path.with_suffix(COMPANION).resolve(), root):
+            raise RefusedPath(f"{raw}: {NO_COMPANION}")
+    return checked
+
+
+def _companion_ok(companion: Path, root: Path) -> bool:
+    if not companion.is_relative_to(root) or not companion.is_file():
+        return False
+    try:
+        data = json.loads(companion.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    variant = data.get("variant") if isinstance(data, dict) else None
+    return isinstance(variant, str) and Path(variant).name not in ("", ".", "..")
+
+
 def _scan_pages(pdf_path: Path, page_count: int) -> list[int]:
     truth = pdf_path.with_suffix(".truth.json")
     if truth.is_file():
@@ -69,9 +97,10 @@ def _scan_pages(pdf_path: Path, page_count: int) -> list[int]:
 
 
 def _variant(pdf_path: Path) -> str:
-    truth = pdf_path.with_suffix(".truth.json")
+    """The variant of the companion, as a file name only: it names the recording file."""
+    truth = pdf_path.with_suffix(COMPANION)
     if truth.is_file():
-        return str(json.loads(truth.read_text(encoding="utf-8"))["variant"])
+        return Path(str(json.loads(truth.read_text(encoding="utf-8"))["variant"])).name
     return pdf_path.stem
 
 
@@ -128,7 +157,7 @@ def main(
 ) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     try:
-        paths = check_paths(args, synthetic_dir)  # before anything else is loaded
+        paths = check_pdfs(args, synthetic_dir)  # before anything else is loaded
     except RefusedPath as exc:
         print(str(exc), file=sys.stderr)
         return 1
