@@ -28,9 +28,9 @@ from pathlib import Path
 import psycopg
 
 from docreader import search
-from docreader.config import load_settings
+from docreader.config import inside_data_dir, load_settings, output_folder
 from docreader.db import connect
-from docreader.errors import EnvironmentProblem
+from docreader.errors import EnvironmentProblem, UserError
 from docreader.fields import FIELD_NAMES
 from docreader.ids import format_clause_id
 from docreader.questions import TEMPLATES
@@ -171,8 +171,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if sep and key.strip() and not key.lstrip().startswith("#"):
                     os.environ[key.strip()] = value.strip()
         settings = load_settings()
+        out = Path(args.out) if args.out else settings.data_dir / DEFAULT_FILE
+        output_folder(out.parent)  # the questions hold contract values (F-002)
+        # the file too: an existing --out may be a link out of the data folder
+        target = inside_data_dir(out, settings.data_dir)
         with connect(settings) as conn:
             candidates, skipped = collect(conn)
+    except UserError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except EnvironmentProblem as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -184,9 +191,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
     chosen = choose(candidates, args.count, args.seed)
-    out = Path(args.out) if args.out else settings.data_dir / DEFAULT_FILE
     try:
-        write_set(out, to_toml(chosen), force=args.force)
+        write_set(target, to_toml(chosen), force=args.force)
     except OutputExists as exc:
         print(exc, file=sys.stderr)
         return 1

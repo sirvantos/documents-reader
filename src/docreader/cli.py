@@ -41,7 +41,7 @@ from docreader import (
 from docreader.answer_check import AnswerOutcome
 from docreader.check_queue import build_queue, load_answers
 from docreader.checks import run_checks, summarize
-from docreader.config import Settings, load_settings
+from docreader.config import Settings, inside_data_dir, load_settings
 from docreader.errors import DocreaderError, EnvironmentProblem, UserError
 from docreader.gold import GoldFileError
 from docreader.ids import format_document_id, parse_clause_id, parse_document_id
@@ -314,7 +314,10 @@ def _build_parser() -> argparse.ArgumentParser:
         const="",
         default=None,
         metavar="ПУТЬ",
-        help="сохранить отчёт в CSV (без пути — в папку reports каталога данных)",
+        help=(
+            "сохранить отчёт в CSV (без пути — в папку reports каталога данных; "
+            "путь — только внутри неё)"
+        ),
     )
     p.add_argument("--json", action="store_true", help="вывод в формате JSON")
 
@@ -328,7 +331,10 @@ def _build_parser() -> argparse.ArgumentParser:
         const="",
         default=None,
         metavar="ПУТЬ",
-        help="сохранить отчёт в CSV (без пути — в папку reports каталога данных)",
+        help=(
+            "сохранить отчёт в CSV (без пути — в папку reports каталога данных; "
+            "путь — только внутри неё)"
+        ),
     )
     p.add_argument("--json", action="store_true", help="вывод в формате JSON")
 
@@ -931,14 +937,7 @@ def _cmd_read_report(
 ) -> int:
     report = textview.reading_report(conn)
     if args.csv is not None:
-        if args.csv:
-            target = Path(args.csv)
-        else:
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            target = settings.reports_dir / f"reading-{stamp}.csv"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with open(target, "w", encoding="utf-8-sig", newline="") as fh:
-            fh.write(render_read_report_csv(report))
+        target = _write_report_csv(render_read_report_csv(report), args.csv, settings, "reading")
         print(f"Отчёт сохранён: {target}")
     elif args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -950,16 +949,56 @@ def _cmd_read_report(
 
 
 def _write_report_csv(text: str, arg: str | None, settings: Settings, prefix: str) -> Path:
-    """Write a CSV report with a BOM; without a path, into the reports folder."""
+    """Write a CSV report with a BOM; without a path, into the reports folder.
+
+    The report holds contract values, so an explicit path must lie inside the data folder
+    and is never written over (F-001, feature 15); a generated name gets a counter. The
+    path is returned as given, for the «Отчёт сохранён» line.
+    """
     if arg:
         target = Path(arg)
-    else:
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        target = settings.reports_dir / f"{prefix}-{stamp}.csv"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with open(target, "w", encoding="utf-8-sig", newline="") as fh:
-        fh.write(text)
-    return target
+        try:
+            _write_new_file(inside_data_dir(target, settings.data_dir), text)
+        except FileExistsError:
+            raise UserError(
+                f"Файл {target.name} уже есть — укажите другой путь, поверх не пишу"
+            ) from None
+        return target
+    inside_data_dir(settings.reports_dir, settings.data_dir)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    number = 1
+    while True:
+        suffix = "" if number == 1 else f"-{number}"
+        target = settings.reports_dir / f"{prefix}-{stamp}{suffix}.csv"
+        try:
+            _write_new_file(target, text)
+        except FileExistsError:
+            number += 1
+            continue
+        return target
+
+
+def _write_new_file(target: Path, text: str) -> None:
+    """Create `target` with a BOM, never over an existing file (FileExistsError).
+
+    Other failures become a `UserError`; a file left half written is removed.
+    """
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:  # also FileExistsError: a part of the folder path is a file
+        raise UserError(f"Файл {target} не записан: {exc.strerror or exc}") from None
+    try:
+        fh = open(target, "x", encoding="utf-8-sig", newline="")
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        raise UserError(f"Файл {target} не записан: {exc.strerror or exc}") from None
+    try:
+        with fh:
+            fh.write(text)
+    except OSError as exc:
+        target.unlink(missing_ok=True)
+        raise UserError(f"Файл {target} не записан: {exc.strerror or exc}") from None
 
 
 def _cmd_recognize_report(

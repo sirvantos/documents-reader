@@ -119,10 +119,38 @@ def test_csv_files(cli, recognised, data_dir: Path) -> None:
     assert review.stdout.strip() == f"Отчёт сохранён: {review_path}"
 
 
-def test_csv_to_a_given_path(cli, recognised, tmp_path: Path) -> None:
-    target = tmp_path / "report.csv"
+def test_csv_to_a_given_path(cli, recognised, data_dir: Path) -> None:
+    target = data_dir / "report.csv"
     result = cli("recognize-report", "--csv", target)
     assert result.exit_code == 0 and target.is_file()
+
+
+@pytest.mark.parametrize("review", [False, True])
+def test_csv_outside_data_folder_refused(cli, recognised, tmp_path: Path, review: bool) -> None:
+    # F-001 (feature 15): contract values never leave the data folder.
+    target = tmp_path / "elsewhere" / "report.csv"
+    args = ["recognize-report", *(["--review"] if review else []), "--csv", target]
+    result = cli(*args)
+    assert result.exit_code == 1
+    assert "вне папки данных" in result.stderr
+    assert not target.parent.exists()
+
+
+def test_csv_existing_file_not_overwritten(cli, recognised, data_dir: Path) -> None:
+    target = data_dir / "report.csv"
+    target.write_text("old", encoding="utf-8")
+    result = cli("recognize-report", "--csv", target)
+    assert result.exit_code == 1
+    assert "поверх не пишу" in result.stderr
+    assert target.read_text(encoding="utf-8") == "old"
+
+
+def test_csv_review_existing_file_not_overwritten(cli, recognised, data_dir: Path) -> None:
+    target = data_dir / "review.csv"
+    target.write_text("old", encoding="utf-8")
+    result = cli("recognize-report", "--review", "--csv", target)
+    assert result.exit_code == 1
+    assert target.read_text(encoding="utf-8") == "old"
 
 
 def test_list_and_read_report_show_recognition(cli, recognised) -> None:

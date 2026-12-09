@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from docreader import embedding, reranker, search
-from docreader.config import load_settings
+from docreader.config import load_settings, output_folder
 from docreader.db import connect
 from docreader.errors import EnvironmentProblem, UserError
 from docreader.ids import format_clause_id, format_document_id, parse_clause_id
@@ -348,9 +348,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.env_file:
             os.environ.update(read_env(Path(args.env_file)))
+        output_folder(questions_path.parent)  # the summary goes next to it (F-002)
         questions = read_questions(questions_path)
         summary = _measure(questions)
-    except QuestionsFileError as exc:
+    except (QuestionsFileError, UserError) as exc:
         print(exc, file=sys.stderr)
         return 1
     except EnvironmentProblem as exc:

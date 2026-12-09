@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from docreader import llm
-from docreader.config import load_settings
+from docreader.config import load_settings, output_folder
 from docreader.db import connect
 from docreader.errors import EnvironmentProblem, UserError
 from docreader.ids import format_document_id, parse_document_id
@@ -342,6 +342,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.env_file:
             os.environ.update(read_env(Path(args.env_file)))
         path = questions_path(args.questions, os.environ)
+        output_folder(path.parent)  # the answers hold contract values (F-002)
         questions = read_questions(path)
         summary, blocks = _measure(questions)
     except (QuestionsFileError, UserError) as exc:

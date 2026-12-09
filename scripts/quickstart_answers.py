@@ -48,7 +48,7 @@ import psycopg
 from docreader import answer, embedding, llm, reranker, search, textnorm
 from docreader.answer_check import AnswerOutcome
 from docreader.answer_prompt import PROMPT_VERSION
-from docreader.config import load_settings
+from docreader.config import load_settings, output_folder
 from docreader.db import connect
 from docreader.errors import EnvironmentProblem, UserError
 from docreader.ids import format_clause_id, format_document_id, parse_clause_id, parse_document_id
@@ -516,9 +516,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.env_file:
             os.environ.update(read_env(Path(args.env_file)))
         path = questions_path(args.questions, os.environ)
+        output_folder(path.parent)  # the answers hold contract text (F-002)
         questions = read_questions(path)
         summary, blocks, records = _measure(questions)
-    except QuestionsFileError as exc:
+    except (QuestionsFileError, UserError) as exc:
         print(exc, file=sys.stderr)
         return 1
     except ServersDown as exc:

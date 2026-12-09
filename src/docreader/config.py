@@ -299,6 +299,16 @@ def inside_data_dir(path: Path, data_dir: Path, *, allow_root: bool = False) -> 
     return resolved
 
 
+def output_folder(folder: Path, env: Mapping[str, str] = os.environ) -> Path:
+    """`folder` resolved, if it lies in the data folder of `env` (the folder itself counts).
+
+    For scripts that write files with contract values next to a file the analyst names
+    (F-002, feature 15): checked before any model or database work. `UserError` outside,
+    `EnvironmentProblem` without `DOCREADER_DATA_DIR`.
+    """
+    return inside_data_dir(folder, _resolve_data_dir(env), allow_root=True)
+
+
 # --- database address ----------------------------------------------------------
 
 
