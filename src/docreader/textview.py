@@ -6,6 +6,7 @@ from bisect import bisect_right
 from dataclasses import asdict, dataclass, field
 
 import psycopg
+from psycopg import sql
 from psycopg.rows import dict_row
 
 from docreader.config import Settings
@@ -239,22 +240,29 @@ def reading_report(conn: psycopg.Connection) -> dict:
     names and numbers; no text. `state` is the stage state code (done, needs_review,
     failed), as in `read --json`.
     """
-    flag_columns = ", ".join(
-        f"count(*) FILTER (WHERE code = '{code}') AS {code}" for code in FLAG_ORDER
+    flag_columns = sql.SQL(", ").join(
+        sql.SQL("count(*) FILTER (WHERE code = {}) AS {}").format(
+            sql.Literal(code), sql.Identifier(code)
+        )
+        for code in FLAG_ORDER
     )
-    flag_selects = ", ".join(f"coalesce(pf.{code}, 0)" for code in FLAG_ORDER)
+    flag_selects = sql.SQL(", ").join(
+        sql.SQL("coalesce({}, 0)").format(sql.Identifier("pf", code)) for code in FLAG_ORDER
+    )
     rows = conn.execute(
-        f"SELECT d.id, d.original_name, d.page_count, s.state,"  # noqa: S608 — flag columns come from the constant FLAG_ORDER
-        f" coalesce(pt.read, 0), coalesce(pt.tables, 0), {flag_selects}"
-        " FROM document d"
-        " JOIN stage_status s ON s.document_id = d.id AND s.stage = %(stage)s"
-        " LEFT JOIN (SELECT document_id,"
-        "   count(*) FILTER (WHERE jsonb_array_length(lines) > 0) AS read,"
-        "   count(*) FILTER (WHERE has_table) AS tables"
-        "   FROM page_text GROUP BY document_id) pt ON pt.document_id = d.id"
-        f" LEFT JOIN (SELECT document_id, {flag_columns}"
-        "   FROM page_flag GROUP BY document_id) pf ON pf.document_id = d.id"
-        " WHERE s.state <> %(pending)s ORDER BY d.seq",
+        sql.SQL(
+            "SELECT d.id, d.original_name, d.page_count, s.state,"
+            " coalesce(pt.read, 0), coalesce(pt.tables, 0), {flag_selects}"
+            " FROM document d"
+            " JOIN stage_status s ON s.document_id = d.id AND s.stage = %(stage)s"
+            " LEFT JOIN (SELECT document_id,"
+            "   count(*) FILTER (WHERE jsonb_array_length(lines) > 0) AS read,"
+            "   count(*) FILTER (WHERE has_table) AS tables"
+            "   FROM page_text GROUP BY document_id) pt ON pt.document_id = d.id"
+            " LEFT JOIN (SELECT document_id, {flag_columns}"
+            "   FROM page_flag GROUP BY document_id) pf ON pf.document_id = d.id"
+            " WHERE s.state <> %(pending)s ORDER BY d.seq"
+        ).format(flag_selects=flag_selects, flag_columns=flag_columns),
         {"stage": Stage.READING, "pending": State.PENDING},
     ).fetchall()
     documents = [
