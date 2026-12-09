@@ -53,7 +53,7 @@ def test_forbidden_without_transport(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "url", ["http://10.0.0.5:8081/v1", "https://api.example.com/v1", "http://u@127.0.0.1/v1"]
+    "url", ["http://10.0.0.5:8081/v1", "https://api.example.com/v1", "http://u@127.0.0.1/v1"]  # noqa: DR101 — чужой адрес, который защита должна отклонить
 )
 def test_non_local_address_rejected(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     monkeypatch.setattr(embedding.openai, "OpenAI", _no_client)
@@ -63,7 +63,7 @@ def test_non_local_address_rejected(monkeypatch: pytest.MonkeyPatch, url: str) -
 
 def test_openai_environment_variables_change_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-real-key")
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")  # noqa: DR101 — чужой адрес, который защита должна отклонить
     fake = HashEmbedder()
     assert embedder(fake).embed(["a"])  # answered by the fake: the address is the setting
     assert fake.requests == 1
@@ -197,5 +197,5 @@ def test_non_local_address_is_not_models_forbidden(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(embedding.openai, "OpenAI", _no_client)
     with pytest.raises(EnvironmentProblem) as exc:
-        embedding.load_embedder(settings(base_url="http://10.0.0.5:8081/v1"))
+        embedding.load_embedder(settings(base_url="http://10.0.0.5:8081/v1"))  # noqa: DR101 — чужой адрес, который защита должна отклонить
     assert not isinstance(exc.value, ModelsForbidden)

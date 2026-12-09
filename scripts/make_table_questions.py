@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
+from _common import OutputExists, read_env, write_set
+
 from docreader.checks import CellState
 from docreader.config import load_settings
 from docreader.db import connect
@@ -55,10 +57,6 @@ _ANALYST_EXAMPLE = (
     '# source = "analyst"\n'
     '# expected_outcome = "refused"  # или "clarify", "unsupported"\n'
 )
-
-
-class OutputExists(Exception):
-    """The questions file exists and `--force` was not given."""
 
 
 @dataclass(frozen=True)
@@ -190,13 +188,6 @@ def summary_lines(questions: Sequence[Question], out: Path) -> list[str]:
     ]
 
 
-def write_set(out: Path, text: str, *, force: bool) -> None:
-    if out.exists() and not force:
-        raise OutputExists(f"файл {out} уже есть — перезаписать: --force")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8")
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--seed", type=int, default=0)
@@ -205,10 +196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.env_file:
-            for line in Path(args.env_file).read_text(encoding="utf-8").splitlines():
-                key, sep, value = line.partition("=")
-                if sep and key.strip() and not key.lstrip().startswith("#"):
-                    os.environ[key.strip()] = value.strip()
+            os.environ.update(read_env(Path(args.env_file)))
         settings = load_settings()
         with connect(settings) as conn:
             rows = load_rows(conn, settings)

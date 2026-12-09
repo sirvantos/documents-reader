@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from docreader import pipeline, render
-from docreader.screenjob import JobSnapshot, JobState
+from docreader.screenjob import REPORT_UNREADABLE, JobSnapshot, JobState
 
 PROGRESS_LINES = 20
 
@@ -53,6 +53,12 @@ def _status(snapshot: JobSnapshot) -> str:
     return IDLE
 
 
+def _rejected_line(name: str, reason: str) -> str:
+    if name == REPORT_UNREADABLE:
+        return f"{name}: {reason}"
+    return f"{name} — {reason}"
+
+
 def build_job_view(snapshot: JobSnapshot) -> JobView:
     lines = (render.render_process_progress(event) for event in snapshot.events)
     progress = tuple(line for line in lines if line is not None)[-PROGRESS_LINES:]
@@ -63,6 +69,6 @@ def build_job_view(snapshot: JobSnapshot) -> JobView:
         status=_status(snapshot),
         progress=progress,
         summary=summary,
-        rejected=tuple(f"{name} — {reason}" for name, reason in snapshot.rejected_files),
+        rejected=tuple(_rejected_line(name, reason) for name, reason in snapshot.rejected_files),
         running=snapshot.running,
     )

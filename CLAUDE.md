@@ -73,6 +73,12 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   `tests/recordings/` from them, no text, numbers, names or requisites in code, tests, specs or
   docs — reproduce a failure with an abstract synthetic case; throwaway data dir and
   `docreader_demo` only.
+- When a constitution exception expires (its branch is merged), the same piece of work removes
+  everything that relied only on it: scripts, their tests, `writer_modules` / `network_modules`
+  entries — not only the contracts and what was derived from them; a guard or helper another
+  feature still uses stays, and the exception's paragraph here is marked expired (lesson L-03 of
+  feature 15). Tools that write samples or recordings take only files the generators in
+  `tests/synthetic/` made (with their truth file), never any file under that folder.
 - Do not run pipeline commands against real data; the analyst does that in their
   own terminal.
 
@@ -85,9 +91,15 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   - The model is set in the skills' frontmatter, no manual switch: clarify has
     `model: fable` and asks its questions with `AskUserQuestion` inside one turn (the
     override ends with the turn); analyze has `model: fable`, `context: fork`,
-    `background: false` and runs as a subagent. Spec Kit generates
-    `.claude/skills/speckit-*`: after a Spec Kit upgrade, restore these frontmatter
-    fields and the «Project override» paragraph in clarify's step 5.
+    `background: false` and runs as a subagent.
+  - Restorable overrides. Spec Kit generates `.claude/skills/speckit-*`; after a Spec Kit
+    upgrade restore each change below (`tests/unit/test_skill_overrides.py` checks the
+    list against the files). The project changes these skills only so, never `ecc:*`:
+    - `speckit-clarify`: frontmatter `model: fable`; «Project override» paragraph in step 5.
+    - `speckit-analyze`: frontmatter `model: fable`, `context: fork`, `background: false`.
+    - `speckit-implement`: «Project override» paragraph at the step that marks tasks `[X]`.
+    - `speckit-plan`: «Project override» paragraph in Phase 1, step 2 (contracts name the lock a
+      writing command takes; lesson L-10 of feature 15).
   - Clarify answers a question itself only when the answer follows from a binding
     document (constitution, `docs/tech-context.md`, `docs/field-catalog.md`, the spec
     of an earlier feature) or from survey numbers the analyst pasted in, and records
@@ -109,6 +121,16 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   It reads `tasks.md`, hands each task (or a small group of tightly related tasks)
   to the `implementer` subagent, reviews the result, runs the tests, ruff and mypy, then marks the
   task `[X]`.
+  - Review before `[X]` (feature 15, since 2026-12-09): before marking a task `[X]` the
+    main session gives the task's diff (tests and code together, or the group of tasks
+    handed over together) to `ecc:python-reviewer`; plus `ecc:database-reviewer` when the
+    diff touches `src/docreader/migrations/` or SQL; plus `ecc:security-reviewer` when it
+    touches `config.py`, `guards.py`, a module of `network_modules` or `writer_modules`
+    (`[tool.codecheck]` in `pyproject.toml`) or intake. Each prompt starts with «read
+    `.claude/skills/docreader-review/SKILL.md` first». Findings are fixed in the task or
+    written with a reason in its `tasks.md` line. Tasks that change only documents are
+    not reviewed. `ecc:*` skills and agents are never edited; `ecc:astra-review` is
+    never used (it sends code outside).
   - Default: `implementer` on its own model (Sonnet).
   - Mechanical tasks: pass `model: "haiku"`. These are project scaffolding and config,
     CLI argument wiring, output formatting, and synthetic test-file generators.
@@ -152,7 +174,7 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
 - A failure found on real data is fixed test-first on synthetic data: first a
   generator case in `tests/synthetic/` that reproduces the pattern in abstract form
   (no real text, names or numbers) and a test that fails on it, then the fix.
-- `scripts/check.sh` runs the tests, ruff and mypy; it must pass before a task is
+- `scripts/check.sh` runs the tests, ruff, mypy and codecheck; it must pass before a task is
   marked `[X]`.
 
 ## Project rules
@@ -190,6 +212,17 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
 - `uv run ruff check .` and `uv run mypy` — linter and type checker; both must pass
   before a task is marked `[X]` (constitution «Порядок работы», «Правила кода» in
   `docs/tech-context.md`). `docker compose run --rm lint` runs both in a container.
+- `uv run python scripts/codecheck.py [--exceptions] [--duplicates]` — the project's own checks
+  (feature 15: DR101–DR107 privacy and network guards, DR201 duplicates over
+  `duplicate_tokens`, DR301 exceptions without a code or reason, DR302 an `except` that loses a
+  failure silently); part of `scripts/check.sh`;
+  `--exceptions` lists every exception with its reason, `--duplicates` the duplicate pairs and
+  their share. It reads only code, so its output may be sent to the agent.
+- `uv run python scripts/compare_outputs.py --snapshot FILE | --compare FILE [--repo PATH]` — the
+  outputs of 161 commands without models on synthetic data, in a throwaway `docreader_test_*`
+  database and data dir (needs `DOCREADER_TEST_DATABASE_URL`'s role with CREATEDB); `--snapshot`
+  writes them, `--compare` reports differences against a snapshot; `--repo` runs another checkout
+  (a base worktree). Dev server; used to prove behaviour unchanged (feature 15, FR-009).
 - `uv run docreader --help` — the CLI. It needs `DOCREADER_DATA_DIR` (outside the
   repository) and optionally `DOCREADER_DATABASE_URL` (default `postgresql:///docreader`,
   local only). All variables are described in `.env.example`; each machine keeps its

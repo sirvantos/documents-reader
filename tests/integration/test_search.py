@@ -168,7 +168,7 @@ def test_results_option_bounds(cli, indexed, value: str) -> None:
 
 
 def test_function_gives_the_cli_list(cli, db, indexed) -> None:
-    result = search.search(db, load_settings(), "срок оплаты", rerank=False)
+    result = search.search(db, load_settings(), "срок оплаты", search.SearchOptions(rerank=False))
     assert [h.clause_id for h in result.hits] == ids(run(cli, "срок оплаты"))
     assert result.reranked is False and result.document_id is None
 
@@ -277,7 +277,9 @@ def test_document_with_fewer_passages_than_results(cli, db, indexed) -> None:
 
 
 def test_function_with_document(cli, db, indexed) -> None:
-    result = search.search(db, load_settings(), "оплата", document_id="D-0001", rerank=False)
+    result = search.search(
+        db, load_settings(), "оплата", search.SearchOptions(document_id="D-0001", rerank=False)
+    )
     assert result.document_id == "D-0001"
     assert all(h.clause_id.startswith("D-0001/") for h in result.hits)
 
@@ -465,7 +467,7 @@ def _measurement_module():
     return module
 
 
-def test_measurement_script(cli, tmp_path, indexed, use_reranker, capsys) -> None:
+def test_measurement_script(cli, data_dir, indexed, use_reranker, capsys) -> None:
     from pathlib import Path
 
     from docreader.runs import code_version
@@ -473,7 +475,7 @@ def test_measurement_script(cli, tmp_path, indexed, use_reranker, capsys) -> Non
     # in D-0002: 2.3 (9) above 2.2 (5); in D-0001: 3.1 (7) above 2.2 (5)
     use_reranker(TableReranker({"перечисл": 9.0, "неустойк": 7.0, "30 дней": 5.0}))
     source = Path(__file__).resolve().parents[1] / "synthetic" / "search_questions.toml"
-    questions = tmp_path / "questions" / "set.toml"
+    questions = data_dir / "questions" / "set.toml"
     questions.parent.mkdir()
     questions.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
 
@@ -507,9 +509,9 @@ def test_measurement_script(cli, tmp_path, indexed, use_reranker, capsys) -> Non
     assert f"Сводка сохранена: {saved[0]}" in out
 
 
-def test_measurement_script_json(cli, tmp_path, indexed, use_reranker, capsys) -> None:
+def test_measurement_script_json(cli, data_dir, indexed, use_reranker, capsys) -> None:
     use_reranker(TableReranker())
-    questions = tmp_path / "set.toml"
+    questions = data_dir / "set.toml"
     questions.write_text(
         '[[question]]\ntext = "неустойка"\nanswer = "D-0001/3.1"\n', encoding="utf-8"
     )
@@ -522,16 +524,16 @@ def test_measurement_script_json(cli, tmp_path, indexed, use_reranker, capsys) -
 
 
 @pytest.mark.parametrize("content", [None, "[[question]\n", "# пусто\n"])
-def test_measurement_script_bad_file(cli, tmp_path, indexed, use_reranker, content) -> None:
+def test_measurement_script_bad_file(cli, data_dir, indexed, use_reranker, content) -> None:
     use_reranker(TableReranker())
-    path = tmp_path / "set.toml"
+    path = data_dir / "set.toml"
     if content is not None:
         path.write_text(content, encoding="utf-8")
     assert _measurement_module().main(["--questions", str(path)]) == 1
 
 
-def test_measurement_script_reranker_down(cli, tmp_path, indexed, use_reranker) -> None:
+def test_measurement_script_reranker_down(cli, data_dir, indexed, use_reranker) -> None:
     use_reranker(DownReranker())
-    path = tmp_path / "set.toml"
+    path = data_dir / "set.toml"
     path.write_text('[[question]]\ntext = "x"\nanswer = "D-0001/3.1"\n', encoding="utf-8")
     assert _measurement_module().main(["--questions", str(path)]) == 2

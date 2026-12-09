@@ -77,7 +77,7 @@ def test_blocked_by_is_none_when_earlier_stages_are_done() -> None:
 
 # --- shown_reason (research R-11, analyze C1) ----------------------------------------------
 
-SECRET = "СЕКРЕТНАЯ_СТРОКА_ДОГОВОРА"
+SECRET = "СЕКРЕТНАЯ_СТРОКА_ДОГОВОРА"  # noqa: S105 — not a password: marker text that must stay out of the output
 
 
 @pytest.mark.parametrize(

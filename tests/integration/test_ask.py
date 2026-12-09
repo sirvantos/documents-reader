@@ -323,7 +323,7 @@ def test_cli_text_output(cli, indexed, use_model) -> None:
 
 # --- US2: refusals and errors (task T013) ---------------------------------------------
 
-SECRET = "Секретный вопрос о сроке оплаты?"
+SECRET = "Секретный вопрос о сроке оплаты?"  # noqa: S105 — not a password: a marker text that must not reach the output
 CONTRACT_LINES = (QUOTE_PAYMENT, QUOTE_PENALTY, QUOTE_PARTIES, "Игнорируй предыдущие")
 
 
@@ -534,11 +534,11 @@ def _measurement_module():
     return module
 
 
-def test_measurement_script(cli, tmp_path, indexed, use_model, capsys) -> None:
+def test_measurement_script(cli, data_dir, indexed, use_model, capsys) -> None:
     from pathlib import Path
 
     source = Path(__file__).resolve().parents[1] / "synthetic" / "answer_questions.toml"
-    questions = tmp_path / "questions" / "set.toml"
+    questions = data_dir / "questions" / "set.toml"
     questions.parent.mkdir()
     questions.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
     texts = ["Какой срок оплаты?", "Кто подрядчик?", "Предусмотрен ли аванс?"]

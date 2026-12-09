@@ -12,7 +12,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from docreader import runs
-from docreader.config import Settings
+from docreader.config import Settings, copy_file
 from docreader.errors import UserError
 from docreader.ids import format_document_id, parse_document_id
 from docreader.pdfpages import KINDS, PageMetrics, classify
@@ -29,6 +29,11 @@ def find_document(conn: psycopg.Connection, seq: int) -> dict | None:
     """The document row by its number, or None."""
     with conn.cursor(row_factory=dict_row) as cur:
         return cur.execute("SELECT * FROM document WHERE seq = %s", (seq,)).fetchone()
+
+
+def document_ids(conn: psycopg.Connection) -> list[str]:
+    """The registry numbers (`D-0001`, …) in registry order."""
+    return [row[0] for row in conn.execute("SELECT id FROM document ORDER BY seq").fetchall()]
 
 
 def _require_documents(conn: psycopg.Connection, seqs: Sequence[int]) -> list[str]:
@@ -126,6 +131,7 @@ def remove(conn: psycopg.Connection, settings: Settings, seq: int) -> dict:
     row = find_document(conn, seq)
     if row is None:
         raise _not_found(seq)
+    copy_file(settings, row["copy_path"])  # refuses a copy outside before any change (F-007)
 
     with conn.transaction():
         conn.execute(
@@ -138,7 +144,7 @@ def remove(conn: psycopg.Connection, settings: Settings, seq: int) -> dict:
     copy = settings.data_dir / row["copy_path"]
     warning = None
     try:
-        copy.unlink()
+        copy.unlink()  # the stored path itself: a link is removed, not what it points at
     except FileNotFoundError:
         warning = f"копия {copy} уже отсутствовала"
     except OSError as exc:
@@ -302,7 +308,9 @@ def verify(
         copy = settings.data_dir / doc["copy_path"]
         problem: str | None
         try:
-            ok = _file_sha256(copy) == doc["sha256"]
+            ok = _file_sha256(copy_file(settings, doc["copy_path"])) == doc["sha256"]
+        except UserError:
+            problem = "outside"
         except OSError:
             problem = "missing"
         else:

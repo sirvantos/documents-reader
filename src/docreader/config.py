@@ -13,7 +13,7 @@ import re
 import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
-from docreader.errors import EnvironmentProblem
+from docreader.errors import EnvironmentProblem, UserError
 
 DEFAULT_DATABASE_URL = "postgresql:///docreader"
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -279,6 +279,91 @@ def _resolve_data_dir(env: Mapping[str, str]) -> Path:
     return data_dir
 
 
+def inside_data_dir(path: Path, data_dir: Path, *, allow_root: bool = False) -> Path:
+    """`path` resolved, if it lies inside `data_dir`; otherwise `UserError` (feature 15, DR105).
+
+    The one check «inside the data folder» of the project: symlinks are followed, so a link
+    that points out of the folder is refused. The folder itself counts only with `allow_root`.
+    """
+    try:  # no `~` expansion: the path checked must be the path the caller writes
+        root = data_dir.resolve()
+        resolved = path.resolve()
+    except (OSError, ValueError) as exc:  # a NUL byte, a symlink loop
+        raise UserError(f"Путь {str(path)!r} не разобран: {exc} — укажите другой") from None
+    if resolved == root:
+        if allow_root:
+            return resolved
+        raise UserError(f"Путь {resolved} — сама папка данных, а нужен файл или папка внутри неё")
+    if root not in resolved.parents:
+        raise UserError(f"Путь {resolved} вне папки данных {root} — укажите путь внутри неё")
+    return resolved
+
+
+def new_file_path(
+    data_dir: Path, out: Path | None, name: str, now: datetime | None = None
+) -> Path:
+    """Where a new CSV goes: `--out` inside the data folder, else `eval/<name>-<time>.csv`.
+    Never over an existing file: an explicit `--out` that exists is refused, a generated
+    name gets a counter."""
+    if out is not None:
+        try:
+            inside_data_dir(out, data_dir, allow_root=True)
+        except UserError:
+            raise UserError(
+                "Файл можно записать только в папку данных (DOCREADER_DATA_DIR): "
+                "значения договоров не выносятся из неё"
+            ) from None
+        if out.exists():
+            raise UserError(f"Файл {out.name} уже есть — укажите другой путь, поверх не пишу")
+        return out
+    stamp = f"{now or datetime.now():%Y%m%d-%H%M%S}"
+    path = data_dir / "eval" / f"{name}-{stamp}.csv"
+    counter = 1
+    while path.exists():
+        counter += 1
+        path = data_dir / "eval" / f"{name}-{stamp}-{counter}.csv"
+    return path
+
+
+def relative_label(path: Path, data_dir: Path) -> str:
+    """How a file is named in records and output: relative to the data folder when it lies
+    inside it (links followed, as `inside_data_dir`), else only its own name — never where
+    outside the data folder it is (F-006, feature 15)."""
+    try:
+        resolved = inside_data_dir(path, data_dir, allow_root=True)
+    except UserError:
+        return path.name
+    return resolved.relative_to(data_dir.resolve()).as_posix()
+
+
+def copy_file(settings: Settings, copy_path: str) -> Path:
+    """The document copy whose path the database stores, resolved inside the folder of copies.
+
+    Intake puts every copy in `originals_dir`; a stored path that leads anywhere else (`..`,
+    absolute, a link out, another file of the data folder) is `UserError`: nothing is opened
+    or deleted there (F-007, feature 15). The path is resolved: to delete a copy that is a
+    link, delete `data_dir / copy_path` after this check, not the returned target.
+    """
+    path = settings.data_dir / copy_path
+    try:
+        return inside_data_dir(path, settings.originals_dir)
+    except UserError:
+        raise UserError(
+            f"Копия документа записана в базе вне папки копий: {copy_path!r} — "
+            "документ не тронут"
+        ) from None
+
+
+def output_folder(folder: Path, env: Mapping[str, str] = os.environ) -> Path:
+    """`folder` resolved, if it lies in the data folder of `env` (the folder itself counts).
+
+    For scripts that write files with contract values next to a file the analyst names
+    (F-002, feature 15): checked before any model or database work. `UserError` outside,
+    `EnvironmentProblem` without `DOCREADER_DATA_DIR`.
+    """
+    return inside_data_dir(folder, _resolve_data_dir(env), allow_root=True)
+
+
 # --- database address ----------------------------------------------------------
 
 
@@ -358,8 +443,29 @@ def _is_compilable_pattern(v: str) -> bool:
     return True
 
 
+# A rule of settings.toml: (field name, type, check, the expected value in words).
+_Rule = tuple[str, type, Callable[[Any], bool], str]
+
+
+def _range(key: str, kind: type, lo: float, hi: float) -> _Rule:
+    """A rule `lo ≤ value ≤ hi` whose message is made from the same bounds (F-023)."""
+    noun = "целое" if kind is int else "число"
+    return (key, kind, lambda v: lo <= v <= hi, f"{noun} от {lo} до {hi}")
+
+
+# `base_url` and `model` of the three model servers: [extraction], [embedding], [reranker].
+_MODEL_SERVER_RULES: dict[str, _Rule] = {
+    "base_url": (
+        "base_url",
+        str,
+        is_local_model_url,
+        "адрес http(s) на этой машине: localhost, 127.0.0.1 или ::1 (принцип I)",
+    ),
+    "model": ("model", str, lambda v: bool(v.strip()), "непустая строка"),
+}
+
 # table -> key -> (field name, type, validator, description of the allowed range)
-_SCHEMA: dict[str, dict[str, tuple[str, type, Callable[[Any], bool], str]]] = {
+_SCHEMA: dict[str, dict[str, _Rule]] = {
     "page_kinds": {
         "text_min_chars": ("text_min_chars", int, lambda v: v >= 1, "целое ≥ 1"),
         "full_image_coverage": (
@@ -416,7 +522,7 @@ _SCHEMA: dict[str, dict[str, tuple[str, type, Callable[[Any], bool], str]]] = {
     # engine is deliberately not checked against the engine table here (T010 does it).
     "recognition": {
         "engine": ("engine", str, lambda v: True, "строка"),
-        "dpi": ("dpi", int, lambda v: 72 <= v <= 1200, "целое от 72 до 1200"),
+        "dpi": _range("dpi", int, 72, 1200),
         "try_rotations": ("try_rotations", bool, lambda v: True, "true или false"),
         "page_min_quality": ("page_min_quality", float, _in_unit_interval, "число в [0, 1]"),
         "line_min_confidence": ("line_min_confidence", float, _in_unit_interval, "число в [0, 1]"),
@@ -426,7 +532,7 @@ _SCHEMA: dict[str, dict[str, tuple[str, type, Callable[[Any], bool], str]]] = {
     },
     # Keys of [structure] map one-to-one to StructureSettings fields.
     "structure": {
-        "max_gap": ("max_gap", int, lambda v: 0 <= v <= 20, "целое от 0 до 20"),
+        "max_gap": _range("max_gap", int, 0, 20),
         "requisites_pattern": (
             "requisites_pattern",
             str,
@@ -437,93 +543,64 @@ _SCHEMA: dict[str, dict[str, tuple[str, type, Callable[[Any], bool], str]]] = {
 }
 _SCHEMA["extraction"] = {
     # Keys of [extraction] map one-to-one to ExtractionSettings fields (research R-11).
-    "base_url": (
-        "base_url",
-        str,
-        is_local_model_url,
-        "адрес http(s) на этой машине: localhost, 127.0.0.1 или ::1 (принцип I)",
-    ),
-    "model": ("model", str, lambda v: bool(v.strip()), "непустая строка"),
+    **_MODEL_SERVER_RULES,
     "mode": (
         "mode",
         str,
         lambda v: v in EXTRACTION_MODES,
         "одно из: " + ", ".join(EXTRACTION_MODES),
     ),
-    "max_retries": ("max_retries", int, lambda v: 0 <= v <= 5, "целое от 0 до 5"),
-    "timeout_s": ("timeout_s", int, lambda v: 10 <= v <= 7200, "целое от 10 до 7200"),
-    "max_shown_chars": (
-        "max_shown_chars",
-        int,
-        lambda v: 1000 <= v <= 1_000_000,
-        "целое от 1000 до 1000000",
-    ),
-    "temperature": ("temperature", float, lambda v: 0 <= v <= 2, "число от 0 до 2"),
+    "max_retries": _range("max_retries", int, 0, 5),
+    "timeout_s": _range("timeout_s", int, 10, 7200),
+    "max_shown_chars": _range("max_shown_chars", int, 1000, 1_000_000),
+    "temperature": _range("temperature", float, 0, 2),
     "seed": ("seed", int, lambda v: v >= 0, "целое ≥ 0"),
-    "max_tokens": ("max_tokens", int, lambda v: 256 <= v <= 16384, "целое от 256 до 16384"),
+    "max_tokens": _range("max_tokens", int, 256, 16384),
     "extra_body": ("extra_body", dict, lambda v: True, "таблица TOML"),
 }
 _SCHEMA["embedding"] = {
     # Keys of [embedding] map one-to-one to EmbeddingSettings fields (research R-9).
-    "base_url": (
-        "base_url",
-        str,
-        is_local_model_url,
-        "адрес http(s) на этой машине: localhost, 127.0.0.1 или ::1 (принцип I)",
-    ),
-    "model": ("model", str, lambda v: bool(v.strip()), "непустая строка"),
-    "timeout_s": ("timeout_s", int, lambda v: 1 <= v <= 7200, "целое от 1 до 7200"),
-    "batch_size": ("batch_size", int, lambda v: 1 <= v <= 256, "целое от 1 до 256"),
-    "max_chars": (
-        "max_chars", int, lambda v: 1 <= v <= 1_000_000, "целое от 1 до 1000000"
-    ),
+    **_MODEL_SERVER_RULES,
+    "timeout_s": _range("timeout_s", int, 1, 7200),
+    "batch_size": _range("batch_size", int, 1, 256),
+    "max_chars": _range("max_chars", int, 1, 1_000_000),
 }
 _SCHEMA["search"] = {
     # Keys of [search] map one-to-one to SearchSettings fields (feature 08, research R-9).
-    "candidates": ("candidates", int, lambda v: 1 <= v <= 500, "целое от 1 до 500"),
-    "rrf_k": ("rrf_k", int, lambda v: 1 <= v <= 1000, "целое от 1 до 1000"),
-    "rerank_candidates": (
-        "rerank_candidates", int, lambda v: 1 <= v <= 200, "целое от 1 до 200"
-    ),
-    "results": ("results", int, lambda v: 1 <= v <= 200, "целое от 1 до 200"),
+    "candidates": _range("candidates", int, 1, 500),
+    "rrf_k": _range("rrf_k", int, 1, 1000),
+    "rerank_candidates": _range("rerank_candidates", int, 1, 200),
+    "results": _range("results", int, 1, 200),
 }
 _SCHEMA["reranker"] = {
     # Keys of [reranker] map one-to-one to RerankerSettings fields (research R-9).
     "enabled": ("enabled", bool, lambda v: True, "true или false"),
-    "base_url": (
-        "base_url",
-        str,
-        is_local_model_url,
-        "адрес http(s) на этой машине: localhost, 127.0.0.1 или ::1 (принцип I)",
-    ),
-    "model": ("model", str, lambda v: bool(v.strip()), "непустая строка"),
-    "timeout_s": ("timeout_s", int, lambda v: 1 <= v <= 3600, "целое от 1 до 3600"),
-    "max_chars": (
-        "max_chars", int, lambda v: 1 <= v <= 1_000_000, "целое от 1 до 1000000"
-    ),
+    **_MODEL_SERVER_RULES,
+    "timeout_s": _range("timeout_s", int, 1, 3600),
+    "max_chars": _range("max_chars", int, 1, 1_000_000),
 }
 _SCHEMA["answer"] = {
     # Keys of [answer] map one-to-one to AnswerSettings fields (feature 09, research R-2).
-    "passages": ("passages", int, lambda v: 1 <= v <= 200, "целое от 1 до 200"),
-    "max_tokens": ("max_tokens", int, lambda v: 64 <= v <= 32768, "целое от 64 до 32768"),
-    "max_retries": ("max_retries", int, lambda v: 0 <= v <= 5, "целое от 0 до 5"),
+    "passages": _range("passages", int, 1, 200),
+    "max_tokens": _range("max_tokens", int, 64, 32768),
+    "max_retries": _range("max_retries", int, 0, 5),
 }
 _SCHEMA["table"] = {
     # Keys of [table] map one-to-one to TableSettings fields (feature 10, research R-2).
-    "max_tokens": ("max_tokens", int, lambda v: 1 <= v <= 8192, "целое от 1 до 8192"),
-    "max_retries": ("max_retries", int, lambda v: 0 <= v <= 5, "целое от 0 до 5"),
+    "max_tokens": _range("max_tokens", int, 1, 8192),
+    "max_retries": _range("max_retries", int, 0, 5),
     "list_rows": ("list_rows", int, lambda v: v >= 1, "целое не меньше 1"),
 }
 _SCHEMA["checks"] = {
     # Keys of [checks] map one-to-one to CheckSettings fields (feature 06, research R-6).
-    "vat_rate": ("vat_rate", float, lambda v: 0 <= v <= 100, "число от 0 до 100"),
+    "vat_rate": _range("vat_rate", float, 0, 100),
     "end_date_min": ("end_date_min", str, _is_iso_date, "дата в формате ГГГГ-ММ-ДД"),
     "end_date_max": ("end_date_max", str, _is_iso_date, "дата в формате ГГГГ-ММ-ДД"),
 }
 _SCHEMA["screen"] = {
     # Keys of [screen] map one-to-one to ScreenSettings fields (feature 12a, research R-3).
     # No host key on purpose: the screen always listens on 127.0.0.1.
-    "port": ("port", int, lambda v: 1024 <= v <= 65535, "целое от 1024 до 65535"),
+    "port": _range("port", int, 1024, 65535),
 }
 READING_TABLE = "reading"
 RECOGNITION_TABLE = "recognition"

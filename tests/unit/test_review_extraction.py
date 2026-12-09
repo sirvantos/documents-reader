@@ -145,7 +145,7 @@ def test_summary_threshold_not_met_and_unmarked() -> None:
 
 
 def test_summary_never_prints_foreign_text() -> None:
-    secret = "ООО «Ромашка» 1 234 567 рублей"
+    secret = "ООО «Ромашка» 1 234 567 рублей"  # noqa: S105 — not a password: marker text that must stay out of the output
     items = _items()
     items[0].update(answer="wrong", error_kind=secret, note=secret, value=secret)
     items[1].update(document_id=secret)

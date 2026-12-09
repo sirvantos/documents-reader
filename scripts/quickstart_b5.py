@@ -34,6 +34,7 @@ from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 FORBID = "DOCREADER_FORBID_MODELS"
 PRECHECK = """
@@ -53,7 +54,7 @@ class Stop(Exception):
 
 def uv(env_file: str, *args: str, prefix: Sequence[str] = ()) -> subprocess.CompletedProcess:
     command = [*prefix, "uv", "run", "--group", "ocr", "--env-file", env_file, *args]
-    return subprocess.run(command, capture_output=True, text=True, check=False)
+    return subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603 — fixed program uv, argv list, no shell; arguments from the analyst's command line (F-012)
 
 
 def docreader(env_file: str, *args: str, prefix: Sequence[str] = ()) -> tuple[float, str]:
@@ -97,21 +98,30 @@ def _flagged(doc: dict) -> int:
     return sum(len(v) if isinstance(v, list) else int(v) for v in doc.get("flags", {}).values())
 
 
-def summarize(
-    *,
-    machine: dict,
-    precheck: dict,
-    run_pages: list[dict],
-    recognize_wall: float,
-    report: dict,
-    review: dict,
-    read_report: dict,
-    read_all_seconds: float,
-    second_run: dict,
-    states_unchanged: bool,
-    peak_mb: float,
-) -> list[str]:
+class Measured(NamedTuple):
+    """Everything the run measured; `summarize` turns it into the lines."""
+
+    machine: dict
+    precheck: dict
+    run_pages: list[dict]
+    recognize_wall: float
+    report: dict
+    review: dict
+    read_report: dict
+    read_all_seconds: float
+    second_run: dict
+    states_unchanged: bool
+    peak_mb: float
+
+
+def summarize(measured: Measured) -> list[str]:
     """The lines of the summary. Only counts, shares, times and document ids."""
+    machine, precheck, run_pages = measured.machine, measured.precheck, measured.run_pages
+    recognize_wall, report, review = measured.recognize_wall, measured.report, measured.review
+    read_report, read_all_seconds = measured.read_report, measured.read_all_seconds
+    second_run, states_unchanged, peak_mb = (
+        measured.second_run, measured.states_unchanged, measured.peak_mb
+    )
     totals = report.get("totals", {})
     documents = report.get("documents", [])
     scan_pages = totals.get("scan_pages", sum(d.get("scan_pages", 0) for d in documents))
@@ -209,7 +219,7 @@ def precheck(env_file: str) -> dict:
     ):
         raise Stop(f"{FORBID} задан — на Mac уберите его из окружения и из {env_file}")
     sync = subprocess.run(
-        ["uv", "sync", "--group", "ocr"], capture_output=True, text=True, check=False
+        ["uv", "sync", "--group", "ocr"], capture_output=True, text=True, check=False  # noqa: S607 — fixed program uv sync, no input
     )
     if sync.returncode != 0:
         raise Stop(f"uv sync --group ocr: {sync.stderr.strip()}")
@@ -259,22 +269,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         _, report = docreader(env_file, "recognize-report", "--json")
         _, review = docreader(env_file, "recognize-report", "--review", "--json")
         lines = summarize(
-            machine={
-                "system": platform.system(),
-                "release": platform.mac_ver()[0] or platform.release(),
-                "arch": platform.machine(),
-                "cpus": os.cpu_count(),
-            },
-            precheck=found,
-            run_pages=run_pages,
-            recognize_wall=wall,
-            report=as_json(report) or {},
-            review=as_json(review) or {},
-            read_report=json.loads(after),
-            read_all_seconds=read_all,
-            second_run=second_totals,
-            states_unchanged=states[0] == states[1],
-            peak_mb=peak_memory_mb(),
+            Measured(
+                machine={
+                    "system": platform.system(),
+                    "release": platform.mac_ver()[0] or platform.release(),
+                    "arch": platform.machine(),
+                    "cpus": os.cpu_count(),
+                },
+                precheck=found,
+                run_pages=run_pages,
+                recognize_wall=wall,
+                report=as_json(report) or {},
+                review=as_json(review) or {},
+                read_report=json.loads(after),
+                read_all_seconds=read_all,
+                second_run=second_totals,
+                states_unchanged=states[0] == states[1],
+                peak_mb=peak_memory_mb(),
+            )
         )
     except Stop as exc:
         print(f"\nОстановлено: {exc}", file=sys.stderr)

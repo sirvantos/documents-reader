@@ -263,6 +263,7 @@ def _clockwise(image: Any, turn: int) -> Any:
 
 def _main_image(page: Any) -> tuple[tuple[int, int] | None, float | None, int | None, tuple]:
     """Pixels, dpi, bits per pixel and filters of the largest image on the page."""
+    import pypdfium2
     import pypdfium2.raw as pdfium_c
 
     from docreader.pdfpages import MAX_OBJECT_DEPTH
@@ -280,7 +281,7 @@ def _main_image(page: Any) -> tuple[tuple[int, int] | None, float | None, int | 
     dpi = (meta.horizontal_dpi + meta.vertical_dpi) / 2 or None
     try:
         filters = tuple(obj.get_filters())
-    except Exception:
+    except (pypdfium2.PdfiumError, UnicodeDecodeError):  # a filter list pdfium cannot give: empty
         filters = ()
     return (meta.width, meta.height), dpi, meta.bits_per_pixel, filters
 
@@ -374,7 +375,9 @@ def measure_document(
     row = conn.execute("SELECT copy_path FROM document WHERE id = %s", (doc_id,)).fetchone()
     if row is None:
         raise Stop(f"документ {doc_id} не найден — список: docreader list")
-    path = settings.data_dir / row[0]
+    from docreader.config import copy_file
+
+    path = copy_file(settings, row[0])
     if not path.is_file():
         raise Stop(f"нет копии {doc_id} — docreader verify {doc_id}")
     numbers = [

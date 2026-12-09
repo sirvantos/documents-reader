@@ -34,7 +34,7 @@ def _settings() -> RerankerSettings:
 
 
 def _free_local_port() -> int:
-    with socket.socket() as s:
+    with socket.socket() as s:  # noqa: DR102 — bind на 127.0.0.1: поиск свободного порта
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
 

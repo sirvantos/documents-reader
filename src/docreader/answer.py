@@ -78,7 +78,7 @@ def _bounds(
 def _current_preamble(conn: psycopg.Connection, document_id: str) -> ShownPassage | None:
     """The current preamble passage of a document, marked as added by the rule."""
     row = conn.execute(
-        "SELECT p.clause_key, p.label, p.start, p.end_, p.first_page, p.last_page"
+        "SELECT p.clause_key, p.label, p.start, p.end_, p.first_page, p.last_page"  # noqa: S608 — only the constant search.CURRENT_PASSAGE is inserted
         " FROM passage p JOIN document_text t ON t.document_id = p.document_id"
         f" WHERE {CURRENT_PASSAGE} AND p.document_id = %s AND p.part = 'preamble'",
         (document_id,),
@@ -243,8 +243,8 @@ def ask(
 
     started = time.perf_counter()
     result = search.search(
-        conn, settings, question, document_id=doc, results=n,
-        embedder=embedder, reranker=reranker,
+        conn, settings, question,
+        search.SearchOptions(document_id=doc, results=n, embedder=embedder, reranker=reranker),
     )
 
     def build(

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from docreader.render import format_duration, parse_duration, render_review_time_text
+from docreader.cli import parse_duration
+from docreader.render_eval import format_duration, render_review_time_text
 
 
 @pytest.mark.parametrize(

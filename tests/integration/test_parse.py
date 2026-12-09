@@ -28,7 +28,7 @@ EXPECTED_REASON = (
     "пропуск: после 5.2 идёт 5.4 (стр. 4); повтор: 6 (стр. 4); "
     "нет заголовка раздела 5 (стр. 4); не прочитана страница: стр. 3"
 )
-SECRET = "Подрядчик ООО «Бета»"  # stands for document text inside an exception message
+SECRET = "Подрядчик ООО «Бета»"  # noqa: S105 — not a password: stands for document text inside an exception message
 NOTHING = "Нечего разбирать: все документы разобраны (заново: docreader parse --all)"
 
 

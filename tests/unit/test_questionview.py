@@ -65,7 +65,7 @@ def test_markdown_characters_are_escaped(char: str) -> None:
 
 
 def test_a_link_does_not_become_a_link() -> None:
-    assert md_text("[здесь](http://example.invalid)") == "\\[здесь\\](http://example.invalid)"
+    assert md_text("[здесь](http://example.invalid)") == "\\[здесь\\](http://example.invalid)"  # noqa: DR101 — образец ссылки в ответе: проверка, что она не становится ссылкой
 
 
 @pytest.mark.parametrize(

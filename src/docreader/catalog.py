@@ -185,7 +185,7 @@ CATALOG: tuple[CatalogField, ...] = (
         2,
         "Стороны",
     ),
-    _f("customer_authority_date", "дата доверенности заказчика", CatalogKind.DATE, 2, "Стороны"),
+    _f("customer_authority_date", "дата доверенности заказчика", CatalogKind.DATE, 2, "Стороны"),  # noqa: DR201 — таблица данных из docs/field-catalog.md, совпадает форма записей (F-025)
     _f("contractor_authority_date", "дата доверенности подрядчика", CatalogKind.DATE, 2, "Стороны"),
     _f("subject_summary", "предмет договора", CatalogKind.FREE_TEXT, 1, "Предмет"),
     _f("work_object", "объект работ", CatalogKind.FREE_TEXT, 1, "Предмет"),
@@ -264,7 +264,7 @@ CATALOG: tuple[CatalogField, ...] = (
     _f("retention_payout_days", "срок выплаты удержания", CatalogKind.NUMBER, 2, "Оплата"),
     _f("contract_term_terms", "срок действия договора", CatalogKind.FREE_TEXT, 2, "Сроки"),
     _f("contract_end_date", "дата окончания", CatalogKind.DATE, 1, "Сроки"),
-    _f("work_period_terms", "период выполнения работ", CatalogKind.FREE_TEXT, 2, "Сроки"),
+    _f("work_period_terms", "период выполнения работ", CatalogKind.FREE_TEXT, 2, "Сроки"),  # noqa: DR201 — таблица данных из docs/field-catalog.md, совпадает форма записей (F-025)
     _f("work_end_date", "срок окончания работ", CatalogKind.DATE, 1, "Сроки"),
     _f("warranty_terms", "гарантийные сроки", CatalogKind.FREE_TEXT, 2, "Гарантия и обеспечение"),
     _f(

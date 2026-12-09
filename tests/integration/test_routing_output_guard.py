@@ -26,7 +26,7 @@ from tests.integration.answer_fixtures import (
 from tests.integration.table_fixtures import add_checked_contracts, reply
 from tests.table_guard import table_secrets
 
-SECRET = "Секрет-Вымысел-4417"
+SECRET = "Секрет-Вымысел-4417"  # noqa: S105 — not a password: marker text that must stay out of the output
 SCORES = {"оплат": 9.0, "неустойк": 8.0, "гарант": 7.0}
 TEXT_LINES = (QUOTE_PAYMENT, QUOTE_PENALTY, QUOTE_PARTIES)
 

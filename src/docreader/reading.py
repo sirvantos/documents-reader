@@ -20,7 +20,7 @@ from psycopg.types.json import Jsonb
 
 from docreader import runs, stages
 from docreader.cleanup import DocumentText, PageLines, build_document_text, mark_page_furniture
-from docreader.config import Settings
+from docreader.config import Settings, copy_file
 from docreader.errors import UserError
 from docreader.ids import format_document_id
 from docreader.pagetext import (
@@ -419,7 +419,7 @@ def _read_document(
     try:
         infos = _page_infos(conn, doc_id)
         pages = read_copy(
-            settings.data_dir / doc["copy_path"],
+            copy_file(settings, doc["copy_path"]),
             infos,
             doc_id,
             settings,

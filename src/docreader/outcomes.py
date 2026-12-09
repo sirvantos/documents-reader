@@ -50,6 +50,10 @@ class EvalStage(StrEnum):
     REVIEW_TIME = "review_time"
 
 
+# The two stages of the search measurement, in the order they are written and shown.
+SEARCH_STAGES: tuple[str, ...] = (EvalStage.SEARCH_PLAIN.value, EvalStage.SEARCH_RERANK.value)
+
+
 class CheckOutcome(StrEnum):
     """A pair of the rule usefulness report: in the queue or not × right or wrong (06 R-10)."""
 
@@ -273,7 +277,6 @@ _CHECK_RANK = {
     CheckOutcome.ACCEPTED_RIGHT: 0, CheckOutcome.QUEUED_WRONG: 1,
     CheckOutcome.QUEUED_RIGHT: 2, CheckOutcome.ACCEPTED_WRONG: 3,
 }
-_SEARCH = frozenset({EvalStage.SEARCH_PLAIN, EvalStage.SEARCH_RERANK})
 
 
 @dataclass(frozen=True)
@@ -310,6 +313,7 @@ class Comparison:
     outside: list[CaseChange]  # to or from an unscored outcome, or in one record only
     by_gold: list[CaseChange]  # the gold value of the case changed between the records
     gold_differs: bool
+    unknown: int = 0  # changed cases left out because an outcome is not a known value
 
 
 def _numbers(data: Any, prefix: str = "") -> dict[str, float]:
@@ -339,7 +343,7 @@ def metric_numbers(data: Any) -> dict[str, float]:
 def _shown(stage: EvalStage, case: StoredCase | None) -> str:
     if case is None:
         return _MISSING
-    if stage in _SEARCH:
+    if stage in SEARCH_STAGES:
         if EXCLUDED in case.flags:
             return "вне метрик"
         return str(case.place) if case.place is not None else NOT_FOUND_PLACE
@@ -347,25 +351,22 @@ def _shown(stage: EvalStage, case: StoredCase | None) -> str:
 
 
 def _rank(stage: EvalStage, case: StoredCase) -> int | None:
-    """The rank of a case, or None when it is outside the comparison."""
-    if stage in _SEARCH:
+    """The rank of a case, or None when it is outside the comparison.
+
+    Raises ValueError when the outcome is not a known value (the caller counts it); a case
+    with no outcome is only outside, as before.
+    """
+    if stage in SEARCH_STAGES:
         if EXCLUDED in case.flags:
             return None
         return case.place if case.place is not None else 10**9
-    if stage is EvalStage.GOLD_BLIND:
-        try:
-            return _BLIND_RANK[BlindOutcome(case.outcome or "")]
-        except ValueError:
-            return None
-    if stage is EvalStage.CHECKS:
-        try:
-            return _CHECK_RANK[CheckOutcome(case.outcome or "")]
-        except ValueError:
-            return None
-    try:
-        return _FIELD_RANK.get(Outcome(case.outcome or ""))
-    except ValueError:
+    if case.outcome is None:
         return None
+    if stage is EvalStage.GOLD_BLIND:
+        return _BLIND_RANK[BlindOutcome(case.outcome)]
+    if stage is EvalStage.CHECKS:
+        return _CHECK_RANK[CheckOutcome(case.outcome)]
+    return _FIELD_RANK.get(Outcome(case.outcome))
 
 
 def compare(a: RecordView, b: RecordView) -> Comparison:
@@ -378,6 +379,7 @@ def compare(a: RecordView, b: RecordView) -> Comparison:
     worse: list[CaseChange] = []
     outside: list[CaseChange] = []
     by_gold: list[CaseChange] = []
+    unknown = 0
     for key in sorted(a.cases.keys() | b.cases.keys()):
         ca, cb = a.cases.get(key), b.cases.get(key)
         before, after = _shown(a.stage, ca), _shown(b.stage, cb)
@@ -390,14 +392,21 @@ def compare(a: RecordView, b: RecordView) -> Comparison:
         if ca.gold_sha != cb.gold_sha:
             by_gold.append(change)
             continue
-        ra, rb = _rank(a.stage, ca), _rank(b.stage, cb)
+        try:
+            ra, rb = _rank(a.stage, ca), _rank(b.stage, cb)
+        except ValueError:
+            unknown += 1
+            outside.append(change)
+            continue
         if ra is None or rb is None or ra == rb:
             outside.append(change)
         elif rb < ra:
             better.append(change)
         else:
             worse.append(change)
-    return Comparison(metrics, better, worse, outside, by_gold, a.gold_version != b.gold_version)
+    return Comparison(
+        metrics, better, worse, outside, by_gold, a.gold_version != b.gold_version, unknown
+    )
 
 
 # --- search places and metrics (research R-12) ------------------------------------------------

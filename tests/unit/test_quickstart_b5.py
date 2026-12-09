@@ -11,7 +11,7 @@ assert spec is not None and spec.loader is not None
 quickstart_b5 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(quickstart_b5)
 
-SECRET_NAME = "договор_ООО_Ромашка_секретный.pdf"
+SECRET_NAME = "договор_ООО_Ромашка_секретный.pdf"  # noqa: S105 — not a password: marker text that must stay out of the output
 
 
 def summary() -> str:
@@ -33,7 +33,7 @@ def summary() -> str:
         ],
         "totals": {"pages": 50, "read": 49, "tables": 3, "flags": {}},
     }
-    lines = quickstart_b5.summarize(
+    lines = quickstart_b5.summarize(quickstart_b5.Measured(
         machine={"system": "Darwin", "release": "15.1", "arch": "arm64", "cpus": 12},
         precheck={"engine": "tesseract", "dpi": 300, "try_rotations": True,
                   "langs": ["osd", "rus"]},
@@ -50,7 +50,7 @@ def summary() -> str:
         second_run={"pages": 0},
         states_unchanged=True,
         peak_mb=310.0,
-    )
+    ))
     return "\n".join(lines)
 
 

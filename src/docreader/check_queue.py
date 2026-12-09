@@ -27,7 +27,7 @@ from docreader.checks import (
     recheck,
     split_fresh,
 )
-from docreader.config import Settings
+from docreader.config import Settings, relative_label
 from docreader.decisions import (
     Decision,
     DecisionRejected,
@@ -37,8 +37,7 @@ from docreader.decisions import (
 )
 from docreader.errors import UserError
 from docreader.ids import format_document_id, parse_document_id
-from docreader.review import PageImages, Shown, new_build
-from docreader.review_page import render_html
+from docreader.review_page import PageImages, Shown, new_build, render_html
 
 ANSWERS_FORMAT = "docreader-check-review/1"
 CARDS_FORMAT = "docreader-check-cards/1"
@@ -257,7 +256,7 @@ def build_queue(
     by_field = dict(sorted(fields.items(), key=lambda kv: (-kv[1], FIELDS.index(kv[0]))))
     statuses = Counter(c["status"] for c in cards)
     return QueueBuilt(
-        path=(folder / "index.html").relative_to(settings.data_dir.resolve()).as_posix(),
+        path=relative_label(folder / "index.html", settings.data_dir),
         build=build,
         cards=len(cards),
         by_status={s.value: statuses.get(s.value, 0) for s in FieldStatus},
@@ -290,13 +289,17 @@ class CheckLoadReport:
 def _build_cards(settings: Settings, build: object) -> list[dict[str, Any]]:
     """The cards of the build the answers name, from `checks/queue-…/cards.json`."""
     root = settings.data_dir / "checks"
+    broken: Path | None = None  # a broken older queue must not hide the build in a newer one
     for path in sorted(root.glob("queue-*/cards.json")) if root.is_dir() else []:
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except ValueError:
+            broken = broken or path
             continue
         if doc.get("format") == CARDS_FORMAT and doc.get("build") == build:
             return list(doc["cards"])
+    if broken is not None:
+        raise UserError(f"файл карточек {broken.parent.name}/{broken.name} не читается")
     raise UserError(
         f"Сборка очереди «{build}» не найдена в папке данных (checks/queue-…): "
         "соберите очередь заново — docreader check queue"

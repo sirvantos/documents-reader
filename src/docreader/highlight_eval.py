@@ -18,8 +18,8 @@ from pathlib import Path
 
 import psycopg
 
-from docreader import evaluation
-from docreader.config import Settings
+from docreader import evaluation, numwords, registry
+from docreader.config import Settings, relative_label
 from docreader.errors import UserError
 from docreader.outcomes import EvalStage
 from docreader.runs import code_version
@@ -116,7 +116,7 @@ def load(
             "SELECT document_id, text_sha256 FROM document_text"
         ).fetchall()
     }
-    known = {d for (d,) in conn.execute("SELECT id FROM document").fetchall()}
+    known = set(registry.document_ids(conn))
     seen: set[tuple[str, str]] = set()
     cases: list[evaluation.CaseRow] = []
     for line_no, row in enumerate(reader, start=2):
@@ -156,14 +156,14 @@ def load(
         },
         gold_sha256=None, questions_sha256=None, reviewed_share=None, blind_summary=None,
         metrics=metrics, cases=cases, review_file=None,
-        from_file=evaluation.relative_label(path, settings.data_dir),
+        from_file=relative_label(path, settings.data_dir),
     )
     return LoadResult(record, counts["correct"], counts["wrong"], counts["unlabeled"])
 
 
 def load_lines(result: LoadResult) -> list[str]:
     scored = result.correct + result.wrong
-    share = f"{result.correct / scored:.2f}".replace(".", ",") if scored else "—"
+    share = numwords.decimal_comma(result.correct / scored, 2) if scored else "—"
     lines = [
         f"Запись {result.record} (highlight): верно {result.correct}, неверно {result.wrong},"
         f" не отмечено {result.unlabeled} — доля верных {share} ({result.correct} из {scored})"

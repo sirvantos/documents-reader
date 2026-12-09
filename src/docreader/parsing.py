@@ -7,7 +7,8 @@ Reads the saved reading result of each document, runs the pure rule of
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
+from typing import ClassVar
 
 import psycopg
 
@@ -15,7 +16,7 @@ from docreader import runs, stages, structure
 from docreader.config import Settings
 from docreader.errors import UserError
 from docreader.ids import format_document_id
-from docreader.stages import RunStage, Stage, State
+from docreader.stages import ParseTotals, RunStage, SkippedDocument, Stage, StageRun, State
 
 # Page flags of pages without text (research R-7): inside the main text they need a review.
 UNREAD_FLAGS = ("scan_unread", "scan_no_text", "unreadable")
@@ -33,38 +34,20 @@ class ParsedDocument:
     has_tail: bool
 
 
-@dataclass(frozen=True)
-class SkippedDocument:
-    document_id: str
-    reason: str
-
-
 @dataclass
-class ParseRun:
+class ParseRun(StageRun[ParsedDocument]):
     """Result of one `parse` command (contracts/cli.md)."""
 
-    run_id: int | None = None
-    documents: list[ParsedDocument] = field(default_factory=list)
-    skipped: list[SkippedDocument] = field(default_factory=list)
-    interrupted: bool = False
+    HAS_STOPPED: ClassVar[bool] = False  # no model, so no stopped server
 
     @property
-    def totals(self) -> dict[str, int]:
+    def totals(self) -> ParseTotals:
         states = [d.state for d in self.documents]
         return {
             "parsed": sum(1 for s in states if s in (State.DONE, State.NEEDS_REVIEW)),
             "needs_review": states.count(State.NEEDS_REVIEW),
             "failed": states.count(State.FAILED),
             "skipped": len(self.skipped),
-        }
-
-    def to_json(self) -> dict:
-        return {
-            "run_id": self.run_id,
-            "documents": [asdict(d) for d in self.documents],
-            "skipped": [asdict(s) for s in self.skipped],
-            "totals": self.totals,
-            "interrupted": self.interrupted,
         }
 
 
@@ -119,7 +102,7 @@ def _select(
     if all_documents:
         return [doc_id for doc_id, _ in conn.execute(_AVAILABLE + " ORDER BY d.seq", params)], []
     query = (
-        _AVAILABLE + " AND EXISTS (SELECT 1 FROM stage_status s WHERE s.document_id = d.id"
+        _AVAILABLE + " AND EXISTS (SELECT 1 FROM stage_status s WHERE s.document_id = d.id"  # noqa: S608 — only the constant _AVAILABLE is joined
         " AND s.stage = %(structure)s AND s.state = ANY(%(parse_states)s)) ORDER BY d.seq"
     )
     due = [doc_id for doc_id, _ in conn.execute(query, params)]
@@ -256,9 +239,7 @@ def parse_documents(
     selection with `only` is a ValueError). Nothing to parse → `run_id` None.
     `on_document(id, number, total)` is called before each document is parsed.
     """
-    if seqs and all_documents:
-        raise UserError("Нельзя указать --all вместе с идентификаторами")
-    stages.reject_only_with_explicit(only, seqs=seqs, all_documents=all_documents)
+    stages.check_selection(seqs, all_documents, only)
     chosen, skipped = _select(conn, seqs, all_documents, only)
     result = ParseRun(skipped=skipped)
     if not chosen:

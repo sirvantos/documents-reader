@@ -50,6 +50,6 @@ def parse_clause_id(text: str) -> tuple[int, str]:
     if sep and (key in _NAMED_KEYS or _NUMBER_KEY.fullmatch(key)):
         try:
             return parse_document_id(doc_part), key
-        except UserError:
+        except UserError:  # noqa: DR302 — the error below names the whole clause id
             pass
     raise UserError(f"Неверный идентификатор пункта «{text}» — ожидается вид D-0001/5.2")

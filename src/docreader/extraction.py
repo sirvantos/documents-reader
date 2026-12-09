@@ -10,17 +10,26 @@ from __future__ import annotations
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
+from typing import Any
 
 import psycopg
 
 from docreader import extraction_prompt, extraction_text, llm, runs, stages, verify
 from docreader.config import Settings
-from docreader.errors import UserError
 from docreader.fields import FIELD_NAMES, PROTOTYPE_FIELDS, Result
-from docreader.ids import format_document_id
 from docreader.parsing import UNREAD_FLAGS
-from docreader.stages import RunStage, Stage, State
+from docreader.stages import (
+    ExtractTotals,
+    RunStage,
+    Stage,
+    StageRun,
+    State,
+    Stopped,
+)
+from docreader.stages import (
+    SkippedDocument as SkippedDocument,  # re-exported: callers import it from here
+)
 from docreader.verify import FieldResult
 
 
@@ -39,34 +48,15 @@ class ExtractedDocument:
     seconds: float | None  # time of the model request; None when none was sent
 
 
-@dataclass(frozen=True)
-class SkippedDocument:
-    document_id: str
-    reason: str
-
-
-@dataclass(frozen=True)
-class Stopped:
-    """The model server stopped answering on this document: the run ended there."""
-
-    document_id: str
-    reason: str
-
-
 @dataclass
-class ExtractRun:
+class ExtractRun(StageRun[ExtractedDocument]):
     """Result of one `extract` command (contracts/cli.md «docreader extract»)."""
 
-    run_id: int | None = None
     model: str | None = None
     prompt_version: str | None = None
-    documents: list[ExtractedDocument] = field(default_factory=list)
-    skipped: list[SkippedDocument] = field(default_factory=list)
-    interrupted: bool = False
-    stopped: Stopped | None = None
 
     @property
-    def totals(self) -> dict[str, int]:
+    def totals(self) -> ExtractTotals:
         states = [d.state for d in self.documents]
         return {
             "extracted": sum(1 for s in states if s in (State.DONE, State.NEEDS_REVIEW)),
@@ -78,81 +68,8 @@ class ExtractRun:
             "fields_rejected": sum(d.rejected for d in self.documents),
         }
 
-    def to_json(self) -> dict:
-        return {
-            "run_id": self.run_id,
-            "model": self.model,
-            "prompt_version": self.prompt_version,
-            "documents": [asdict(d) for d in self.documents],
-            "skipped": [asdict(s) for s in self.skipped],
-            "totals": self.totals,
-            "interrupted": self.interrupted,
-            "stopped": asdict(self.stopped) if self.stopped else None,
-        }
-
-
-_STATUS = (
-    "SELECT d.id, d.seq, COALESCE(s.state, %(pending)s),"
-    " EXISTS (SELECT 1 FROM clause c WHERE c.document_id = d.id),"
-    " EXISTS (SELECT 1 FROM clause c WHERE c.document_id = d.id"
-    "  AND c.source_text_sha256 IS DISTINCT FROM t.text_sha256),"
-    " t.text_sha256 IS NULL"
-    " FROM document d"
-    " LEFT JOIN stage_status s ON s.document_id = d.id AND s.stage = %(structure)s"
-    " LEFT JOIN document_text t ON t.document_id = d.id"
-)
-
-
-def _select(
-    conn: psycopg.Connection,
-    seqs: Sequence[int] | None,
-    all_documents: bool,
-    only: Collection[str] | None = None,
-) -> tuple[list[str], list[SkippedDocument]]:
-    """Documents to extract, in order, and the named ones that are not available (R-9)."""
-    params = {"pending": State.PENDING, "structure": Stage.STRUCTURE}
-    rows = conn.execute(_STATUS + " ORDER BY d.seq", params).fetchall()
-    parsed_states = (State.DONE, State.NEEDS_REVIEW)
-
-    def available(row: tuple) -> bool:
-        _, _, state, has_clauses, stale, no_text = row
-        return state in parsed_states and has_clauses and not stale and not no_text
-
-    if seqs:
-        by_seq = {row[1]: row for row in rows}
-        missing = [seq for seq in seqs if seq not in by_seq]
-        if missing:
-            raise UserError(
-                f"Документ {format_document_id(missing[0])} не найден — "
-                "список документов: docreader list"
-            )
-        chosen, skipped = [], []
-        for seq in dict.fromkeys(seqs):
-            row = by_seq[seq]
-            doc_id = row[0]
-            if available(row):
-                chosen.append(doc_id)
-            elif row[2] not in parsed_states:
-                skipped.append(
-                    SkippedDocument(doc_id, f"не разобран — выполните docreader parse {doc_id}")
-                )
-            else:
-                skipped.append(
-                    SkippedDocument(doc_id, f"разбор устарел — выполните docreader parse {doc_id}")
-                )
-        return chosen, skipped
-    ready = [row for row in rows if available(row)]
-    if all_documents:
-        return [row[0] for row in ready], []
-    todo = {
-        doc_id
-        for (doc_id,) in conn.execute(
-            "SELECT document_id FROM stage_status WHERE stage = %s AND state = ANY(%s)",
-            (Stage.EXTRACTION, [State.PENDING, State.FAILED]),
-        )
-    }
-    # every document has a stage_status row per stage from intake (stages.create_pending)
-    return stages.narrow_to([row[0] for row in ready if row[0] in todo], only), []
+    def _head(self) -> dict[str, Any]:
+        return {"model": self.model, "prompt_version": self.prompt_version}
 
 
 def _error_reason(exc: Exception) -> str:
@@ -276,12 +193,18 @@ def _extract_document(
         reason = _error_reason(exc)
         results = verify.failed_results(reason)
         state = State.FAILED
+        sha = None
         try:
             sha = conn.execute(
                 "SELECT text_sha256 FROM document_text WHERE document_id = %s", (doc_id,)
             ).fetchone()
-            store_document(conn, doc_id, results, state, reason, run_id, sha[0] if sha else "")
-        except Exception:  # last resort: record only the stage state
+            if sha is not None:
+                store_document(conn, doc_id, results, state, reason, run_id, sha[0])
+        except Exception as store_exc:  # last resort: record only the stage state
+            reason = f"{reason}; запись результатов не удалась: {type(store_exc).__name__}"
+            results = verify.failed_results(reason)
+            sha = None
+        if sha is None:  # no stored text, or the write failed: only the stage state
             with conn.transaction():
                 stages.set_state(conn, doc_id, Stage.EXTRACTION, State.FAILED, reason, run_id)
     result.documents.append(_summary(doc_id, _catalog_order(results), state, reason, seconds))
@@ -306,10 +229,10 @@ def extract_documents(
     `on_document(id, number, total)` is called before each document is extracted.
     A stopped model server ends the run with `stopped` set; the caller exits with code 2.
     """
-    if seqs and all_documents:
-        raise UserError("Нельзя указать --all вместе с идентификаторами")
-    stages.reject_only_with_explicit(only, seqs=seqs, all_documents=all_documents)
-    chosen, skipped = _select(conn, seqs, all_documents, only)
+    stages.check_selection(seqs, all_documents, only)
+    chosen, skipped = stages.select_parsed_documents(
+        conn, seqs, all_documents, only, stage=Stage.EXTRACTION
+    )
     result = ExtractRun(skipped=skipped)
     if not chosen:
         return result
@@ -321,9 +244,9 @@ def extract_documents(
         "served_model": served,
     }
     run_id = runs.start_run(conn, RunStage.EXTRACTION, run_settings, label)
-    conn.execute(
-        "UPDATE run SET model = %s, prompt_version = %s WHERE id = %s",
-        (settings.extraction.model, extraction_prompt.PROMPT_VERSION, run_id),
+    runs.set_run_details(
+        conn, run_id, model=settings.extraction.model,
+        prompt_version=extraction_prompt.PROMPT_VERSION,
     )
     result.run_id = run_id
     result.model = settings.extraction.model

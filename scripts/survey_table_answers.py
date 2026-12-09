@@ -29,8 +29,9 @@ import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
+
+from _common import run_survey
 
 from docreader import catalog
 from docreader.values import canonical_short_name, same_value
@@ -206,37 +207,14 @@ def load_documents(conn: Any) -> list[dict[str, str]]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    import argparse
-
-    argparse.ArgumentParser(
-        description="Как стороны и номера повторяются в договорах (фича 10): только числа и доли."
-    ).parse_args(argv)
-
-    from docreader import db
-    from docreader.config import load_settings
-    from docreader.errors import EnvironmentProblem, UserError
-
-    try:
-        settings = load_settings()
-        conn = db.connect(settings)
-        db.ensure_schema_current(conn)
-        docs = load_documents(conn)
-    except (EnvironmentProblem, UserError) as exc:
-        print(f"\nОстановлено: {exc}", file=sys.stderr)
-        return 1
-    lines = [
+    return run_survey(
+        "table-answers",
         f"Опрос для ответов по таблице (фича 10) — только числа и доли (версия {VERSION})",
-        f"Дата: {datetime.now().isoformat(timespec='minutes')}",
-        "",
-        *summary_lines(survey_documents(docs)),
-    ]
-    text = "\n".join(lines) + "\n"
-    reports = settings.data_dir / "reports"
-    reports.mkdir(parents=True, exist_ok=True)
-    target = reports / f"survey-table-answers-{datetime.now():%Y%m%d-%H%M%S}.txt"
-    target.write_text(text, encoding="utf-8")
-    print("\n" + text + f"\nСохранено: {target}\nЭтот текст можно отправить агенту.")
-    return 0
+        load_documents,
+        lambda docs: summary_lines(survey_documents(docs)),
+        description="Как стороны и номера повторяются в договорах (фича 10): только числа и доли.",
+        argv=argv,
+    )
 
 
 if __name__ == "__main__":

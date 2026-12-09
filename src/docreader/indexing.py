@@ -19,15 +19,23 @@ from __future__ import annotations
 import time
 from bisect import bisect_right
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
+from typing import Any
 
 import psycopg
 
 from docreader import embedding, extraction_text, passages, runs, stages, wordforms
 from docreader.config import Settings
-from docreader.errors import ModelUnavailable, UserError
-from docreader.ids import format_document_id
-from docreader.stages import RunStage, Stage, State
+from docreader.errors import ModelUnavailable
+from docreader.stages import (
+    IndexTotals,
+    RunStage,
+    SkippedDocument,
+    Stage,
+    StageRun,
+    State,
+    Stopped,
+)
 
 TRUNCATED = "отрывок длиннее предела модели"
 NO_PASSAGES = "нет отрывков"
@@ -94,12 +102,6 @@ class VectorRow:
     truncated: bool
 
 
-@dataclass(frozen=True)
-class SkippedDocument:
-    document_id: str
-    reason: str
-
-
 _INSERT_PASSAGE = (
     "INSERT INTO passage (document_id, clause_key, ordinal, part, start, end_, first_page,"
     " last_page, label, lemmas, source_text_sha256, structure_run_id, run_id)"
@@ -156,17 +158,6 @@ def store_document(
 
 # --- choice of documents, staleness ----------------------------------------------------------
 
-_STATUS = (
-    "SELECT d.id, d.seq, COALESCE(s.state, %(pending)s),"
-    " EXISTS (SELECT 1 FROM clause c WHERE c.document_id = d.id),"
-    " EXISTS (SELECT 1 FROM clause c WHERE c.document_id = d.id"
-    "  AND c.source_text_sha256 IS DISTINCT FROM t.text_sha256),"
-    " t.text_sha256 IS NULL"
-    " FROM document d"
-    " LEFT JOIN stage_status s ON s.document_id = d.id AND s.stage = %(structure)s"
-    " LEFT JOIN document_text t ON t.document_id = d.id"
-)
-
 # passages built from another parse run than the current clause records (research R-7)
 _OLDER_PARSE = (
     "SELECT DISTINCT p.document_id FROM passage p"
@@ -187,49 +178,9 @@ def select_documents(
     from the current text. Without `seqs` and `all_documents`: the available ones whose
     `indexing` is pending or failed, or whose passages come from another parse run.
     """
-    params = {"pending": State.PENDING, "structure": Stage.STRUCTURE}
-    rows = conn.execute(_STATUS + " ORDER BY d.seq", params).fetchall()
-    parsed = (State.DONE, State.NEEDS_REVIEW)
-
-    def available(row: tuple) -> bool:
-        _, _, state, has_clauses, stale, no_text = row
-        return state in parsed and has_clauses and not stale and not no_text
-
-    if seqs:
-        by_seq = {row[1]: row for row in rows}
-        missing = [seq for seq in seqs if seq not in by_seq]
-        if missing:
-            raise UserError(
-                f"Документ {format_document_id(missing[0])} не найден — "
-                "список документов: docreader list"
-            )
-        chosen, skipped = [], []
-        for seq in dict.fromkeys(seqs):
-            row = by_seq[seq]
-            doc_id = row[0]
-            if available(row):
-                chosen.append(doc_id)
-            elif row[2] not in parsed or not row[3] or row[5]:
-                skipped.append(
-                    SkippedDocument(doc_id, f"не разобран — выполните docreader parse {doc_id}")
-                )
-            else:
-                skipped.append(
-                    SkippedDocument(doc_id, f"разбор устарел — выполните docreader parse {doc_id}")
-                )
-        return chosen, skipped
-    ready = [row[0] for row in rows if available(row)]
-    if all_documents:
-        return ready, []
-    due = {
-        doc_id
-        for (doc_id,) in conn.execute(
-            "SELECT document_id FROM stage_status WHERE stage = %s AND state = ANY(%s)",
-            (Stage.INDEXING, [State.PENDING, State.FAILED]),
-        )
-    }
-    due |= {doc_id for (doc_id,) in conn.execute(_OLDER_PARSE)}
-    return stages.narrow_to([doc_id for doc_id in ready if doc_id in due], only), []
+    return stages.select_parsed_documents(
+        conn, seqs, all_documents, only, stage=Stage.INDEXING, also_due=_OLDER_PARSE
+    )
 
 
 def passages_current(conn: psycopg.Connection, doc_id: str) -> bool:
@@ -265,29 +216,16 @@ class IndexedDocument:
     seconds: float
 
 
-@dataclass(frozen=True)
-class Stopped:
-    """The search model server stopped answering on this document: the run ended there."""
-
-    document_id: str
-    reason: str
-
-
 @dataclass
-class IndexRun:
+class IndexRun(StageRun[IndexedDocument]):
     """Result of one `index` command (contracts/cli.md «docreader index»)."""
 
-    run_id: int | None = None
     model: str | None = None
     served_model: str | None = None
     dims: int | None = None
-    documents: list[IndexedDocument] = field(default_factory=list)
-    skipped: list[SkippedDocument] = field(default_factory=list)
-    interrupted: bool = False
-    stopped: Stopped | None = None
 
     @property
-    def totals(self) -> dict[str, int]:
+    def totals(self) -> IndexTotals:
         states = [d.state for d in self.documents]
         return {
             "indexed": states.count(State.DONE),
@@ -297,18 +235,8 @@ class IndexRun:
             "passages": sum(d.passages for d in self.documents),
         }
 
-    def to_json(self) -> dict:
-        return {
-            "run_id": self.run_id,
-            "model": self.model,
-            "served_model": self.served_model,
-            "dims": self.dims,
-            "documents": [asdict(d) for d in self.documents],
-            "skipped": [asdict(s) for s in self.skipped],
-            "totals": self.totals,
-            "interrupted": self.interrupted,
-            "stopped": asdict(self.stopped) if self.stopped else None,
-        }
+    def _head(self) -> dict[str, Any]:
+        return {"model": self.model, "served_model": self.served_model, "dims": self.dims}
 
 
 def _error_reason(exc: Exception) -> str:
@@ -423,9 +351,7 @@ def index_documents(
     before each document is indexed. A stopped model server ends the run with `stopped`
     set; the caller exits with code 2.
     """
-    if seqs and all_documents:
-        raise UserError("Нельзя указать --all вместе с идентификаторами")
-    stages.reject_only_with_explicit(only, seqs=seqs, all_documents=all_documents)
+    stages.check_selection(seqs, all_documents, only)
     chosen, skipped = select_documents(conn, seqs, all_documents, only)
     result = IndexRun(skipped=skipped)
     if not chosen:
@@ -438,7 +364,7 @@ def index_documents(
         "dims": info.dims,
     }
     run_id = runs.start_run(conn, RunStage.INDEXING, run_settings, label)
-    conn.execute("UPDATE run SET model = %s WHERE id = %s", (settings.embedding.model, run_id))
+    runs.set_run_details(conn, run_id, model=settings.embedding.model)
     result.run_id = run_id
     result.model = settings.embedding.model
     result.served_model = info.served_model

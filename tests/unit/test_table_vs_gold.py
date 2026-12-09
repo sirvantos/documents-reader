@@ -24,7 +24,7 @@ tg = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = tg
 _spec.loader.exec_module(tg)
 
-SECRET = 'ООО "Секрет-Вымысел"'
+SECRET = 'ООО "Секрет-Вымысел"'  # noqa: S105 — not a password: marker text that must stay out of the output
 
 
 def test_gold_rows_from_records() -> None:

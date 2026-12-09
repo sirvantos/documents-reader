@@ -113,7 +113,7 @@ def no_launch(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_busy_port_is_refused(cli, no_launch) -> None:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:  # noqa: DR102 — bind на 127.0.0.1: занятый порт для проверки отказа
         held.bind(("127.0.0.1", 0))
         held.listen()
         port = held.getsockname()[1]

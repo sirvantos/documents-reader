@@ -66,9 +66,9 @@ def test_two_records_with_one_label(cli, db, indexed) -> None:  # type: ignore[n
     assert places(db, plain)[question_key("D-0001", "Какая неустойка за просрочку?")] == 1
 
 
-def test_places_equal_the_feature_08_measurement(cli, db, tmp_path, indexed, capsys) -> None:  # type: ignore[no-untyped-def]
+def test_places_equal_the_feature_08_measurement(cli, db, data_dir, indexed, capsys) -> None:  # type: ignore[no-untyped-def]
     report = measure(cli)
-    questions = tmp_path / "q" / "set.toml"
+    questions = data_dir / "q" / "set.toml"
     questions.parent.mkdir()
     questions.write_text((SYNTH / "search_questions.toml").read_text(encoding="utf-8"),
                          encoding="utf-8")

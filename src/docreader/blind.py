@@ -16,7 +16,8 @@ from typing import Any
 
 import psycopg
 
-from docreader import catalog, evaluation, gold, outcomes, values
+from docreader import catalog, db, evaluation, gold, outcomes, values
+from docreader.config import new_file_path, relative_label
 from docreader.errors import UserError
 from docreader.gold import SYSTEM_CONFIRMED_PATHS, GoldPath, GoldState
 from docreader.outcomes import BlindOutcome, EvalStage, GoldValue
@@ -172,11 +173,11 @@ def run_pick(
                     "INSERT INTO blind_pick (document_id) VALUES (%s)", [(d,) for d in documents]
                 )
     layer = {c["document_id"] for c in candidates(conn) if c["text_layer"]}
-    path = evaluation.new_file_path(data_dir, None, "blind", now)
+    path = new_file_path(data_dir, None, "blind", now)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(gold.write_template(catalog.PROTOTYPE, documents))
     return PickReport(
-        documents, [d for d in documents if d in layer], evaluation.relative_label(path, data_dir)
+        documents, [d for d in documents if d in layer], relative_label(path, data_dir)
     )
 
 
@@ -225,7 +226,11 @@ def current_value(
 def _shown(state: str | None, texts: Sequence[str] | None) -> str:
     if state is None:
         return ""
-    return "отсутствует" if state == GoldState.ABSENT.value else " || ".join(texts or ())
+    return (
+        evaluation.ABSENT_WORD
+        if state == GoldState.ABSENT.value
+        else evaluation.GOLD_SEPARATOR.join(texts or ())
+    )
 
 
 def blind_report(conn: psycopg.Connection, data_dir: Path, label: str) -> BlindReport:
@@ -288,7 +293,7 @@ def blind_report(conn: psycopg.Connection, data_dir: Path, label: str) -> BlindR
         evaluation.write_csv(
             path, ["document_id", "field", "outcome", "blind", "reviewed", "path"], csv_rows
         )
-        return evaluation.relative_label(path, data_dir)
+        return relative_label(path, data_dir)
 
     record = evaluation.write_record(
         conn,
@@ -304,7 +309,24 @@ def blind_report(conn: psycopg.Connection, data_dir: Path, label: str) -> BlindR
         review_file=write_file,
         from_file=None,
     )
-    review_file = conn.execute(
+    (review_file,) = db.fetch_row(conn.execute(
         "SELECT review_file FROM eval_result WHERE id = %s", (record,)
-    ).fetchone()[0]  # type: ignore[index]
+    ))
     return BlindReport(record, totals, review_file)
+
+
+def load_file(
+    conn: psycopg.Connection, data_dir: Path, path: Path, *, yes: bool
+) -> tuple[gold.ParsedGold, gold.LoadReport]:
+    """Read a filled blind template (.csv) and load it as the blind control."""
+    if path.suffix.lower() != ".csv":
+        raise UserError("ожидается заполненный шаблон .csv")
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise UserError(f"файл не читается: {path}") from None
+    parsed = parse_blind_file(conn, data)
+    loaded = gold.load(
+        conn, parsed, file_name=relative_label(path, data_dir), file_bytes=data, yes=yes
+    )
+    return parsed, loaded

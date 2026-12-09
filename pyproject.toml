@@ -48,15 +48,43 @@ markers = [
     "real_model: needs a real model, run only on the analyst's Mac",
 ]
 addopts = "-m 'not real_model'"
+# The scripts import their shared helpers as `from _common import ...` (feature 15, T062).
+pythonpath = ["scripts"]
 
 [tool.ruff]
 target-version = "py311"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "B", "I", "UP", "RUF"]
-# Cyrillic text in strings, docstrings and comments is intended.
-ignore = ["RUF001", "RUF002", "RUF003"]
+# S — security rules (flake8-bandit), feature 15 (research R-1).
+select = ["E", "F", "W", "B", "I", "UP", "RUF", "S"]
+ignore = [
+    # Cyrillic text in strings, docstrings and comments is intended.
+    "RUF001", "RUF002", "RUF003",
+    "S101",  # assert narrows types and states invariants; no security check rests on it, never run with -O
+    "S311",  # random only picks samples for review, never keys or passwords
+]
+# Codes of scripts/codecheck.py (feature 15): `# noqa: DR101 — причина` is a known code for ruff.
+external = ["DR"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests keep only the secret rules S105–S107 (feature 15, FR-013): правила тестов мягче (уточнение 2).
+"tests/**" = [
+    "S101",  # правила тестов мягче (уточнение 2): tests assert by design
+    "S102",  # правила тестов мягче (уточнение 2)
+    "S103",  # правила тестов мягче (уточнение 2)
+    "S104",  # правила тестов мягче (уточнение 2): a test checks that the screen refuses 0.0.0.0
+    "S108",  # правила тестов мягче (уточнение 2): fixed temp paths in fixtures
+    "S110",  # правила тестов мягче (уточнение 2)
+    "S112",  # правила тестов мягче (уточнение 2)
+    "S113",  # правила тестов мягче (уточнение 2)
+    "S2",  # правила тестов мягче (уточнение 2)
+    "S3",  # правила тестов мягче (уточнение 2): urlopen of the local screen, random samples
+    "S4",  # правила тестов мягче (уточнение 2)
+    "S5",  # правила тестов мягче (уточнение 2)
+    "S6",  # правила тестов мягче (уточнение 2): SQL and commands built by the tests themselves
+    "S7",  # правила тестов мягче (уточнение 2)
+]
 
 [tool.ruff.lint.isort]
 # The same import order locally and in Docker, where the package is not installed editable.
@@ -76,3 +104,57 @@ module = [
     "tesserocr",
 ]
 ignore_missing_imports = true
+
+[tool.codecheck]
+paths = ["src", "scripts"]
+test_paths = ["tests"]
+duplicate_tokens = 100  # порог по замеру T016 2026-12-09: 80 — 117 пар, 100 — 50 пар (3,2%), 150 — 9 пар (research R-3)
+
+[tool.codecheck.network_modules]
+# Modules that may open a network connection (DR102), each with the reason read from its code.
+"src/docreader/llm.py" = "к языковой модели только по петлевому адресу: make_openai_client отказывает, если не config.is_local_model_url, и делает HTTP-клиент без переменных прокси (trust_env=False) и без перенаправлений (F-004)"
+"src/docreader/embedding.py" = "к модели поиска только по петлевому адресу: клиент делает llm.make_openai_client — отказ, если не config.is_local_model_url, без переменных прокси и без перенаправлений (F-004)"
+"src/docreader/reranker.py" = "к модели переранжирования только по петлевому адресу: load_reranker отказывает, если не config.is_local_model_url; trust_env=False"
+"src/docreader/screen.py" = "проба свободного порта: bind на 127.0.0.1 (HOST), соединений наружу нет"
+
+[tool.codecheck.writer_modules]
+# Modules that write files (DR104): where the path comes from and what checks it (research R-2).
+"src/docreader/blind.py" = "шаблон слепой проверки: путь из config.new_file_path (--out проверен относительно папки данных, иначе eval/ в ней)"
+"src/docreader/check_queue.py" = "страница очереди: папка из review.new_build (--out внутри папки данных, иначе checks/queue-… в ней)"
+"src/docreader/cli.py" = "отчёты CSV (_write_report_csv для команд с --csv): по умолчанию reports папки данных со счётчиком; путь --csv — только внутри папки данных (config.inside_data_dir), поверх не пишет (F-001); eval template — через gold.write_template_file (config.new_file_path)"
+"src/docreader/config.py" = "создаёт саму папку данных DOCREADER_DATA_DIR после проверки, что она вне репозитория"
+"src/docreader/evaluation.py" = "write_csv: файлы eval в папке данных — review_path (eval/<имя>-<запись>-<время>.csv) или --out через config.new_file_path (проверка относительно папки данных)"
+"src/docreader/gold.py" = "шаблон eval template (write_template_file): путь из config.new_file_path (--out проверен относительно папки данных, иначе eval/ в ней), поверх существующего не пишет"
+"src/docreader/highlight_eval.py" = "файл отметок eval/highlight-… в папке данных, имя из времени"
+"src/docreader/intake.py" = "копии договоров в originals (имя из SHA-256, через временный файл) и отчёт приёма в reports — внутри папки данных"
+"src/docreader/pageimage.py" = "PNG страницы по пути вызывающего: pageview даёт page_images_dir в папке данных"
+"src/docreader/pageview.py" = "картинки страниц в page_images_dir(settings, port) папки данных, имя из id, страницы и ключа"
+"src/docreader/questions.py" = "файлы вопросов: _output_path (--out проверен относительно папки данных, иначе questions/ в ней), режим x — не поверх"
+"src/docreader/recognition_eval.py" = "отчёт оценки распознавания в reports папки данных, имя из времени, через временный файл"
+"src/docreader/registry.py" = "remove: удаляет копию договора data_dir / copy_path, путь из базы проверен config.copy_file (только внутри originals/, F-007; удаляется сама ссылка, не цель)"
+"src/docreader/review.py" = "страница проверки: new_build (--out внутри папки данных, иначе eval/review-… в ней)"
+"src/docreader/screen.py" = "временная папка Gradio screen_temp_dir: data_dir/screen/tmp/<порт>"
+"src/docreader/screenjob.py" = "удаляет копии загрузок экрана в папках Gradio; пути из браузера приняты только внутри data_dir/screen/tmp (screen.chosen_uploads, F-005)"
+"scripts/_common.py" = "write_set: файл вопросов по пути вызывающего (make_search_questions проверил папку и файл через config.output_folder до записи, F-002; make_table_questions — постоянный путь в папке данных), без --force поверх не пишет; run_survey: отчёт survey-… в reports папки данных, имя из времени"
+"scripts/auto_eval_textlayer.py" = "отчёт в reports папки данных, имя из времени"
+"scripts/compare_outputs.py" = "временная папка tempfile (удаляется) и файл снимка --snapshot с выводом на синтетических договорах"
+"scripts/diagnose_scans.py" = "отчёт в reports папки данных, имя из времени"
+"scripts/make_search_questions.py" = "файл вопросов: по умолчанию questions/ папки данных; папка и файл --out проверены (config.output_folder, inside_data_dir) до работы (F-002)"
+"scripts/make_table_questions.py" = "файл вопросов в папке данных (questions/), путь постоянный"
+"scripts/prepare_b6.py" = "файлы оценки в папке --folder, проверена is_relative_to(data_dir), иначе ocr-eval/ в папке данных"
+"scripts/quickstart_answers.py" = "ответы и сводка рядом с файлом вопросов; его папка проверена config.output_folder до замера (F-002)"
+"scripts/quickstart_b5.py" = "отчёт в reports_dir, который вернул docreader show --json, имя из времени"
+"scripts/quickstart_extraction.py" = "отчёт в reports папки данных, имя из времени"
+"scripts/quickstart_passages.py" = "отчёт в reports папки данных, имя из времени"
+"scripts/quickstart_routing.py" = "сводка рядом с первым файлом вопросов; его папка проверена config.output_folder (F-002)"
+"scripts/quickstart_search.py" = "сводка рядом с файлом вопросов --questions; его папка проверена config.output_folder до замера (F-002)"
+"scripts/quickstart_structure.py" = "сводка и деревья разбора в reports папки данных из --env-file"
+"scripts/quickstart_table.py" = "ответы и сводка рядом с файлом вопросов; его папка проверена config.output_folder до замера (F-002)"
+"scripts/review_extraction.py" = "сводка и страница проверки в reports папки данных, имена из времени"
+"scripts/survey_fields.py" = "отчёт в reports папки данных, имя из времени"
+"scripts/survey_gold_diversity.py" = "отчёт в reports папки данных, имя из времени"
+"scripts/survey_passages.py" = "отчёт в reports папки данных, имя из времени"
+"scripts/survey_rule_checks.py" = "отчёт в reports папки данных, имя из времени"
+"scripts/survey_structure.py" = "отчёт в reports папки данных, имя из времени"
+"scripts/survey_table_answers.py" = "отчёт в reports папки данных, имя из времени"
+"scripts/tune_thresholds.py" = "отчёт в reports папки данных, имя из времени"

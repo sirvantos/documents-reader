@@ -28,13 +28,13 @@ START_TIMEOUT_S = 90.0
 
 
 def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:  # noqa: DR102 — bind на 127.0.0.1: поиск свободного порта
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
 
 
 def get(url: str, timeout: float = 10.0) -> tuple[int, str]:
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
+    with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: DR102 — запрос к экрану на 127.0.0.1, поднятому тестом
         return resp.status, resp.read().decode("utf-8", "replace")
 
 

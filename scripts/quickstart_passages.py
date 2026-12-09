@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+from _common import read_env
 
 from docreader.config import load_settings
 from docreader.db import connect
@@ -44,18 +45,6 @@ _PART_LABELS = (
     ("main", "основной текст"),
     ("tail", "реквизиты"),
 )
-
-
-def read_env(path: Path) -> dict[str, str]:
-    """KEY=VALUE lines of an env file (comments and blank lines skipped)."""
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip().removeprefix("export ").strip()] = value.strip().strip("'\"")
-    return values
 
 
 def _page_at(spans: Sequence[tuple[int, int]], offset: int) -> int:

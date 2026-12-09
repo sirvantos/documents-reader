@@ -8,12 +8,10 @@ values of the rules (`rules.py`). The page itself is built from these cards.
 from __future__ import annotations
 
 import json
-import secrets
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -21,16 +19,14 @@ from typing import Any
 import psycopg
 
 from docreader import catalog, extraction, extraction_text, gold, passages, rules, wordforms
-from docreader.config import Settings
+from docreader.config import Settings, relative_label
 from docreader.errors import UserError
 from docreader.fields import FIELD_NAMES
 from docreader.gold import REVIEW_PATHS, GoldPath, GoldState
 from docreader.ids import format_clause_id, format_document_id, parse_document_id
-from docreader.pageimage import DPI, line_boxes, quote_lines, render_page
-from docreader.pdfpages import open_pdf
 from docreader.questions import TEMPLATES
 from docreader.ranking import PassageKey, bm25
-from docreader.review_page import render_html
+from docreader.review_page import PageImages, Shown, new_build, render_html
 from docreader.values import same_value
 from docreader.verify import FieldResult
 from docreader.wordforms import query_terms
@@ -50,19 +46,6 @@ class Mark(StrEnum):
 
 
 _ORDER = {mark: i for i, mark in enumerate(Mark)}
-
-
-@dataclass(frozen=True)
-class Shown:
-    """A value shown on a card with its quote (feature 05 or the rules)."""
-
-    value: str
-    normalized: str
-    clause: str | None
-    quote: str
-    quote_start: int
-    quote_end: int
-    pages: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -199,7 +182,6 @@ def build_cards(
 # --- the build: values from the database, places, images, files ---------------------------
 
 PLACES = 3
-MAX_IMAGES = 3  # pages of one quote shown on a card
 
 
 @dataclass(frozen=True)
@@ -303,48 +285,6 @@ def _load_rules(conn: psycopg.Connection, doc: str) -> dict[Pair, list[Shown]]:
     return {(doc, field): [_shown_of(r) for r in results] for field, results in found.items()}
 
 
-class PageImages:
-    """PNG files of one build: one per (document, page, marked lines), rendered once."""
-
-    def __init__(self, conn: psycopg.Connection, settings: Settings, folder: Path) -> None:
-        self._conn = conn
-        self._originals = settings.originals_dir
-        self._folder = folder
-        self._pdf: Any = None
-        self._doc = ""
-        self._names: dict[tuple[str, int, tuple[int, ...]], str] = {}
-
-    def open(self, doc: str) -> None:
-        self.close()
-        row = self._conn.execute("SELECT sha256 FROM document WHERE id = %s", (doc,)).fetchone()
-        path = self._originals / f"{row[0] if row else ''}.pdf"
-        if not path.is_file():
-            raise UserError(f"Оригинал документа {doc} не найден в папке данных")
-        self._pdf = open_pdf(path)
-        self._doc = doc
-
-    def close(self) -> None:
-        if self._pdf is not None:
-            self._pdf.close()
-            self._pdf = None
-
-    def page(self, page: int, indexes: Sequence[int] = ()) -> str:
-        key = (self._doc, page, tuple(sorted(set(indexes))))
-        name = self._names.get(key)
-        if name is None:
-            name = f"{self._doc}-p{page}-{len(self._names)}.png"
-            rotation, boxes = line_boxes(self._conn, self._doc, page, key[2])
-            render_page(self._pdf, page, rotation, boxes, self._folder / name, dpi=DPI)
-            self._names[key] = name
-        return name
-
-    def of_quote(self, shown: Shown) -> list[str]:
-        lines = quote_lines(self._conn, self._doc, shown.quote_start, shown.quote_end)
-        if not lines:
-            lines = {p: [] for p in shown.pages[:1]} or {1: []}
-        return [self.page(p, idx) for p, idx in sorted(lines.items())[:MAX_IMAGES]]
-
-
 def _source_json(shown: Shown, images: PageImages) -> dict[str, Any]:
     names = images.of_quote(shown)
     return {
@@ -401,28 +341,6 @@ class _Passages:
         """The best `PLACES` passages for the question of `field`: (clause key, pages)."""
         ranked = bm25(query_terms(TEMPLATES[field]), self.corpus)[:PLACES]
         return [self._pages[ordinal] for (_, ordinal), _score in ranked]
-
-
-def new_build(
-    settings: Settings, out_dir: Path | None, *, parent: str = "eval", prefix: str = "review"
-) -> tuple[str, Path]:
-    """A build id and its folder: `--out` inside the data dir, else `<parent>/<prefix>-<build>`."""
-    data = settings.data_dir.resolve()
-    if out_dir is not None:
-        folder = out_dir.resolve()
-        if folder == data or not folder.is_relative_to(data):
-            raise UserError(
-                "Папка --out должна лежать внутри папки данных (DOCREADER_DATA_DIR): "
-                "значения договоров не выносятся из неё"
-            )
-        if folder.exists():
-            raise UserError(f"Папка {folder.name} уже есть — укажите новую, поверх не пишу")
-        return f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}", folder
-    while True:
-        build = f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
-        default = settings.data_dir / parent / f"{prefix}-{build}"
-        if not default.exists():
-            return build, default
 
 
 def build_review(
@@ -499,7 +417,7 @@ def build_review(
     (folder / "index.html").write_text(render_html(build, cards_json), encoding="utf-8")
     counts = Counter(c.mark for c in cards)
     return ReviewBuilt(
-        path=(folder / "index.html").relative_to(settings.data_dir.resolve()).as_posix(),
+        path=relative_label(folder / "index.html", settings.data_dir),
         build=build,
         cards=len(cards),
         marks={m.value: counts.get(m, 0) for m in Mark},

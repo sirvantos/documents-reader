@@ -32,7 +32,7 @@ from docreader.render import (
 from docreader.stages import STAGES, Stage, State
 
 FILE_NAMES = ("Договор_Ромашка_2024.pdf", "Договор_Ромашка_2024", "Смета_Василёк.txt")
-SECRET = "СЕКРЕТНАЯ_СТРОКА_ДОГОВОРА"
+SECRET = "СЕКРЕТНАЯ_СТРОКА_ДОГОВОРА"  # noqa: S105 — not a password: marker text that must stay out of the output
 
 INTAKE = IntakeDone(
     run_id=40,

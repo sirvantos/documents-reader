@@ -11,7 +11,8 @@ an own file (default route `text`): TOML with `[[question]]` tables, each with `
 optional `route = "table" | "text"` that overrides the default. The document named in a
 question of the files is ignored: the route is chosen by the text alone.
 
-Printed and saved (next to the first file given, `routing-b2-summary-<date>-<time>.txt`):
+Printed and saved (next to the first file given, which must lie in the data folder,
+`routing-b2-summary-<date>-<time>.txt`):
 numbers, file tags and question numbers only — never a question (principle I).
 """
 
@@ -28,6 +29,8 @@ from dataclasses import field as dataclass_field
 from datetime import datetime
 from pathlib import Path
 
+from docreader.config import output_folder
+from docreader.errors import EnvironmentProblem, UserError
 from docreader.routing import ROUTING_VERSION, RouteDecision, choose_route
 
 ROUTES = ("table", "text")
@@ -147,6 +150,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not files:
         print("укажите хотя бы один файл: --table, --text или --questions", file=sys.stderr)
         return 1
+    try:  # the summary goes next to the first file (F-002, feature 15)
+        output_folder(files[0][1].parent)
+    except UserError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except EnvironmentProblem as exc:
+        print(exc, file=sys.stderr)
+        return 2
     try:
         questions = [q for tag, path, default in files
                      for q in read_questions(path, tag, default)]

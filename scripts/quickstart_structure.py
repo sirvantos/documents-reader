@@ -32,6 +32,8 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 
+from _common import read_env
+
 LONG_DOCUMENT = "D-0056"  # main text 5–20% by the survey (quickstart Б2)
 REVIEW_FILE = "structure-b2"
 
@@ -53,20 +55,8 @@ def docreader(env_file: str, *args: str) -> tuple[float, subprocess.CompletedPro
     """Run `docreader` through uv with the env file; seconds and the finished process."""
     command = ["uv", "run", "--env-file", env_file, "docreader", *args]
     started = time.monotonic()
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    result = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603 — fixed program uv, argv list, no shell; arguments from the analyst's command line (F-012)
     return time.monotonic() - started, result
-
-
-def read_env(path: Path) -> dict[str, str]:
-    """KEY=VALUE lines of an env file (comments and blank lines skipped)."""
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip().removeprefix("export ").strip()] = value.strip().strip("'\"")
-    return values
 
 
 def reason_kinds(reason: str | None) -> list[str]:

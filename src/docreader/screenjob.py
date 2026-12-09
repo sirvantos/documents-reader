@@ -81,8 +81,8 @@ def delete_uploads(paths: Sequence[Path]) -> None:
         path.unlink(missing_ok=True)
         try:
             path.parent.rmdir()  # Gradio keeps each upload in a folder of its own (R-3)
-        except OSError:
-            pass  # not empty or already gone
+        except OSError:  # noqa: DR302 — folder not empty or already gone: nothing left to clean
+            pass
 
 
 def upload_request(uploads: Sequence[Path]) -> pipeline.ProcessRequest:
@@ -92,17 +92,23 @@ def upload_request(uploads: Sequence[Path]) -> pipeline.ProcessRequest:
     )
 
 
+REPORT_UNREADABLE = "отчёт приёма не читается"  # name of the pair shown as «<it>: <file>»
+
+
 def rejected_from_report(report_path: str) -> tuple[tuple[str, str], ...]:
-    """(file name, reason) of the files rejected at intake; base names only, no paths."""
+    """(file name, reason) of the files rejected at intake; base names only, no paths.
+
+    An unreadable or missing report gives one pair (REPORT_UNREADABLE, report base name).
+    """
     try:
         report = json.loads(Path(report_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ()
-    return tuple(
-        (Path(entry["path"]).name, str(entry.get("reason") or ""))
-        for entry in report.get("files", [])
-        if entry.get("status") == "rejected"
-    )
+        return tuple(
+            (Path(entry["path"]).name, str(entry.get("reason") or ""))
+            for entry in report.get("files", [])
+            if entry.get("status") == "rejected"
+        )
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):  # not a report's shape
+        return ((REPORT_UNREADABLE, Path(report_path).name),)
 
 
 @dataclass
@@ -204,7 +210,9 @@ class ProcessJob:
             final = {"state": JobState.FINISHED, "result": result}
         except DocreaderError as exc:  # «Обработка уже идёт», a path, the database
             final = {"state": JobState.REFUSED, "message": str(exc)}
-        except BaseException as exc:  # the thread must always end with a state
+        # Broad on purpose: the thread must always end with a state, even on KeyboardInterrupt
+        # or SystemExit; otherwise the screen would show «running» for ever.
+        except BaseException as exc:
             final = {"state": JobState.FAILED, "message": failed_text(exc)}
         finally:
             self._drop_uploads()

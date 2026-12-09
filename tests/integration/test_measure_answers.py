@@ -81,8 +81,8 @@ def indexed(cli, tmp_path, use_embedder, use_reranker) -> None:
 
 
 @pytest.fixture
-def questions(tmp_path) -> Path:
-    path = tmp_path / "questions" / "set.toml"
+def questions(data_dir) -> Path:
+    path = data_dir / "questions" / "set.toml"
     path.parent.mkdir()
     path.write_text(QUESTIONS, encoding="utf-8")
     return path

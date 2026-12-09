@@ -16,6 +16,6 @@ def test_code_version_falls_back_when_git_missing(monkeypatch):
     monkeypatch.setattr(subprocess, "run", boom)
     runs.code_version.cache_clear()
     try:
-        assert runs.code_version() == importlib.metadata.version("docreader")
+        assert runs.code_version() == importlib.metadata.version("docreader") + "+nogit"
     finally:
         runs.code_version.cache_clear()

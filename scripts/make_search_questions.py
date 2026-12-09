@@ -26,11 +26,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import psycopg
+from _common import OutputExists, read_env, write_set
 
 from docreader import search
-from docreader.config import load_settings
+from docreader.config import inside_data_dir, load_settings, output_folder
 from docreader.db import connect
-from docreader.errors import EnvironmentProblem
+from docreader.errors import EnvironmentProblem, UserError
 from docreader.fields import FIELD_NAMES
 from docreader.ids import format_clause_id
 from docreader.questions import TEMPLATES
@@ -49,10 +50,6 @@ _ANALYST_EXAMPLE = (
 )
 
 
-class OutputExists(Exception):
-    """The questions file exists and `--force` was not given."""
-
-
 @dataclass(frozen=True, order=True)
 class Candidate:
     document_id: str
@@ -64,7 +61,7 @@ def collect(conn: psycopg.Connection) -> tuple[list[Candidate], int]:
     """Found fields whose quote clause is a current passage of the document's current text,
     and the number of found fields that are not (their answer could not be searched)."""
     rows = conn.execute(
-        "SELECT f.document_id, f.clause_key, f.field,"
+        "SELECT f.document_id, f.clause_key, f.field,"  # noqa: S608 — only the constant search.CURRENT_PASSAGE is inserted
         " EXISTS (SELECT 1 FROM passage p JOIN document_text t"
         "  ON t.document_id = p.document_id"
         f"  WHERE {search.CURRENT_PASSAGE}"
@@ -147,13 +144,6 @@ def summary_lines(chosen: Sequence[Candidate], skipped: int, out: Path) -> list[
     ]
 
 
-def write_set(out: Path, text: str, *, force: bool) -> None:
-    if out.exists() and not force:
-        raise OutputExists(f"файл {out} уже есть — перезаписать: --force")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8")
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--count", type=int, default=20)
@@ -166,13 +156,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.env_file:
-            for line in Path(args.env_file).read_text(encoding="utf-8").splitlines():
-                key, sep, value = line.partition("=")
-                if sep and key.strip() and not key.lstrip().startswith("#"):
-                    os.environ[key.strip()] = value.strip()
+            os.environ.update(read_env(Path(args.env_file)))
         settings = load_settings()
+        out = Path(args.out) if args.out else settings.data_dir / DEFAULT_FILE
+        output_folder(out.parent)  # the questions hold contract values (F-002)
+        # the file too: an existing --out may be a link out of the data folder
+        target = inside_data_dir(out, settings.data_dir)
         with connect(settings) as conn:
             candidates, skipped = collect(conn)
+    except UserError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except EnvironmentProblem as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -184,9 +178,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
     chosen = choose(candidates, args.count, args.seed)
-    out = Path(args.out) if args.out else settings.data_dir / DEFAULT_FILE
     try:
-        write_set(out, to_toml(chosen), force=args.force)
+        write_set(target, to_toml(chosen), force=args.force)
     except OutputExists as exc:
         print(exc, file=sys.stderr)
         return 1

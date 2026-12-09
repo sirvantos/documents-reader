@@ -16,6 +16,10 @@ improvising.
 Working rules:
 
 - Do only the task(s) you were given. No extra features, refactors or "future-proofing".
+- Before writing a new stage, command or script, look for the shared function that already
+  does the part you need (stage selection, stage totals, env files, model clients); do not
+  copy the neighbouring stage. A third copy is a reason to extract the common part (lesson
+  L-07 of feature 15; `scripts/codecheck.py` reports long copies as DR201).
 - If the task is a test task, write the test and confirm it fails for the right reason.
   If it is an implementation task with tests already written, make them pass.
 - Tests handed to you by the coordinating session are fixed: do not edit, weaken,
@@ -29,6 +33,8 @@ Working rules:
   modules, `zip(..., strict=...)`, nothing dropped from text or data without a role,
   flag or reason. A `# noqa` / `# type: ignore[...]` needs the rule code and a reason.
 - Do not mark tasks `[X]` in `tasks.md` and do not commit; the coordinating session does that.
+- The coordinating session has your code reviewed before it marks the task `[X]`: say in
+  your report what you are unsure of, so the review looks there.
 - Follow the project rules in `CLAUDE.md`, especially data privacy: never read, print
   or copy anything from the data directory (`$DOCREADER_DATA_DIR`) or real contracts;
   use only synthetic test files.

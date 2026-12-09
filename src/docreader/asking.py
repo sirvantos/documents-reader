@@ -17,8 +17,7 @@ import psycopg
 from docreader import answer, routing, table_answer
 from docreader.config import Settings
 from docreader.errors import UserError
-from docreader.render import route_notes
-from docreader.routing import RouteDecision
+from docreader.routing import RouteDecision, route_notes
 
 _EMPTY = "Пустой вопрос — введите вопрос о договорах"
 _TABLE_WITH_DOCUMENT = (

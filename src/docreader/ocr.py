@@ -32,6 +32,8 @@ class EngineLine:
 class EngineOutput:
     lines: tuple[EngineLine, ...]  # any order; reading builds the reading order
     orientation: int | None = None  # 0/90/180/270 clockwise the text is turned, if detected
+    # the orientation detector failed (an engine error, not «unsure»); counted in the run total
+    orientation_failed: bool = False
 
 
 class RecognitionEngine(Protocol):

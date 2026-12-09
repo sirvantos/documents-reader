@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+from datetime import datetime
 
 import pytest
 
@@ -160,8 +161,8 @@ def test_csv_default_path(cli, db, read_docs, data_dir):
     assert f"Отчёт сохранён: {files[0]}" in result.stdout
 
 
-def test_csv_explicit_path_content(cli, db, read_docs, tmp_path):
-    target = tmp_path / "out" / "r.csv"
+def test_csv_explicit_path_content(cli, db, read_docs, data_dir):
+    target = data_dir / "out" / "r.csv"
     target.parent.mkdir()
     result = cli("read-report", "--csv", target)
     assert result.exit_code == 0, result.stderr
@@ -187,8 +188,8 @@ def test_csv_explicit_path_content(cli, db, read_docs, tmp_path):
     ]
 
 
-def test_csv_has_no_contract_text(cli, db, read_docs, tmp_path):
-    target = tmp_path / "r.csv"
+def test_csv_has_no_contract_text(cli, db, read_docs, data_dir):
+    target = data_dir / "r.csv"
     assert cli("read-report", "--csv", target).exit_code == 0
     text = target.read_text(encoding="utf-8-sig")
     allowed = {"Итого", *HEADERS, *STATE_WORDS.values()}
@@ -199,6 +200,75 @@ def test_csv_has_no_contract_text(cli, db, read_docs, tmp_path):
     for (lines,) in db.execute("SELECT lines FROM page_text"):
         for line in lines:
             assert line["text"] not in text
+
+
+def test_csv_outside_data_folder_refused(cli, db, read_docs, tmp_path, data_dir):
+    # F-001 (feature 15): contract values never leave the data folder.
+    target = tmp_path / "elsewhere" / "r.csv"
+    result = cli("read-report", "--csv", target)
+    assert result.exit_code == 1
+    assert "вне папки данных" in result.stderr
+    assert not target.parent.exists()
+
+
+def test_csv_existing_file_not_overwritten(cli, db, read_docs, data_dir):
+    target = data_dir / "r.csv"
+    target.write_text("old", encoding="utf-8")
+    result = cli("read-report", "--csv", target)
+    assert result.exit_code == 1
+    assert "поверх не пишу" in result.stderr
+    assert target.read_text(encoding="utf-8") == "old"
+
+
+def test_csv_default_path_gets_a_counter(cli, db, read_docs, data_dir, monkeypatch):
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 9, 10, 0, 0)
+
+    monkeypatch.setattr("docreader.cli.datetime", Frozen)
+    for _ in range(3):
+        assert cli("read-report", "--csv").exit_code == 0
+    names = sorted(f.name for f in (data_dir / "reports").glob("reading-*.csv"))
+    assert names == [
+        "reading-20261209-100000-2.csv", "reading-20261209-100000-3.csv",
+        "reading-20261209-100000.csv",
+    ]
+
+
+def test_csv_symlink_out_of_data_folder_refused(cli, db, read_docs, tmp_path, data_dir):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (data_dir / "link").symlink_to(outside)
+    result = cli("read-report", "--csv", data_dir / "link" / "r.csv")
+    assert result.exit_code == 1
+    assert "вне папки данных" in result.stderr
+    assert list(outside.iterdir()) == []
+
+
+def test_csv_dangling_symlink_out_of_data_folder_refused(cli, db, read_docs, tmp_path, data_dir):
+    outside = tmp_path / "elsewhere.csv"
+    (data_dir / "r.csv").symlink_to(outside)
+    result = cli("read-report", "--csv", data_dir / "r.csv")
+    assert result.exit_code == 1
+    assert not outside.exists()
+
+
+def test_csv_path_printed_as_given(cli, db, read_docs, tmp_path, data_dir):
+    alias = tmp_path / "alias"
+    alias.symlink_to(data_dir)
+    target = alias / "new" / "r.csv"  # the folder is created
+    result = cli("read-report", "--csv", target)
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == f"Отчёт сохранён: {target}"
+    assert (data_dir / "new" / "r.csv").is_file()
+
+
+def test_csv_parent_is_a_file(cli, db, read_docs, data_dir):
+    (data_dir / "plain").write_text("x", encoding="utf-8")
+    result = cli("read-report", "--csv", data_dir / "plain" / "r.csv")
+    assert result.exit_code == 1
+    assert "не записан" in result.stderr
 
 
 def test_nothing_read_yet(cli, tmp_path):

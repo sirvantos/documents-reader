@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from docreader.db import fetch_row
@@ -15,10 +16,10 @@ from docreader.db import fetch_row
 
 @functools.lru_cache(maxsize=1)
 def code_version() -> str:
-    """Return `git describe --always --dirty` for the package, or the package version."""
+    """`git describe --always --dirty` for the package; without git `<package version>+nogit`."""
     try:
         result = subprocess.run(
-            ["git", "describe", "--always", "--dirty"],
+            ["git", "describe", "--always", "--dirty"],  # noqa: S607 — fixed program git, no input in the arguments
             cwd=Path(__file__).parent,
             capture_output=True,
             text=True,
@@ -26,9 +27,9 @@ def code_version() -> str:
         )
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError):  # noqa: DR302 — falls through to the «+nogit» version below
         pass
-    return importlib.metadata.version("docreader")
+    return f"{importlib.metadata.version('docreader')}+nogit"  # git missing or failed
 
 
 def start_run(
@@ -46,6 +47,33 @@ def start_run(
         )
     )
     return row[0]
+
+
+def set_run_details(
+    conn: psycopg.Connection,
+    run_id: int,
+    *,
+    model: str | None = None,
+    prompt_version: str | None = None,
+    settings: dict | None = None,
+) -> None:
+    """Set the model, prompt version and settings of a run; only the given ones change."""
+    given: list[tuple[str, object]] = []
+    if model is not None:
+        given.append(("model", model))
+    if prompt_version is not None:
+        given.append(("prompt_version", prompt_version))
+    if settings is not None:
+        given.append(("settings", Jsonb(settings)))
+    if not given:
+        return
+    assignments = sql.SQL(", ").join(
+        sql.SQL("{} = %s").format(sql.Identifier(column)) for column, _ in given
+    )
+    conn.execute(
+        sql.SQL("UPDATE run SET {} WHERE id = %s").format(assignments),
+        [value for _, value in given] + [run_id],
+    )
 
 
 def finish_run(conn: psycopg.Connection, run_id: int) -> None:

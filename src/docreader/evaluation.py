@@ -13,28 +13,26 @@ import hashlib
 import io
 import json
 from collections import Counter
-from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from docreader import (
     catalog,
-    checks,
-    embedding,
+    db,
     outcomes,
     questions,
-    reranker,
+    registry,
     review,
     rules,
-    search,
 )
-from docreader.config import Settings
+from docreader.config import Settings, new_file_path, relative_label
 from docreader.errors import UserError
 from docreader.fields import FIELD_NAMES
 from docreader.gold import REVIEW_PATHS, GoldState, current_sha256
@@ -86,7 +84,53 @@ def gold_fingerprint(gold: GoldValue | None) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
 
 
-def _check_sums(metrics: dict[str, Any], cases: Sequence[CaseRow]) -> None:
+class BlindSummary(TypedDict, total=False):
+    """`metrics` of a `gold_blind` record plus its id; older records may hold fewer keys."""
+
+    record: int
+    pairs: int
+    not_reviewed: int
+    same: int
+    differs: int
+    blind_only: int
+    reviewed_only: int
+    confirmed_pairs: int
+    confirmed_differs: int
+
+
+class ReviewTimeMetrics(TypedDict):
+    values: int
+    screen_seconds: int
+    page_seconds: int
+    screen_per_value: float
+    page_per_value: float
+    ratio: float
+
+
+class ReviewTimeRecord(ReviewTimeMetrics):
+    id: int
+    label: str
+
+
+class OverallMetrics(TypedDict):
+    counts: dict[str, int]
+    scored: int
+    shares: dict[str, float | None]
+
+
+class FieldMetrics(TypedDict):
+    field: str
+    counts: dict[str, int]
+    shares: dict[str, float | None]
+
+
+class FieldsMetrics(TypedDict):
+    overall: OverallMetrics
+    fields: list[FieldMetrics]
+    not_extracted: list[FieldMetrics]
+
+
+def _check_sums(metrics: Mapping[str, Any], cases: Sequence[CaseRow]) -> None:
     """The counts stored in `metrics` must equal a recount of the cases (SC-002, SC-004)."""
     counts = metrics.get("overall", {}).get("counts")
     if counts is None:
@@ -109,8 +153,8 @@ def write_record(
     gold_sha256: str | None,
     questions_sha256: str | None,
     reviewed_share: float | None,
-    blind_summary: dict[str, Any] | None,
-    metrics: dict[str, Any],
+    blind_summary: BlindSummary | None,
+    metrics: Mapping[str, Any],
     cases: Sequence[CaseRow],
     review_file: str | Callable[[int], str] | None,
     from_file: str | None,
@@ -122,7 +166,7 @@ def write_record(
     """
     _check_sums(metrics, cases)
     with conn.transaction():
-        row = conn.execute(
+        (record,) = db.fetch_row(conn.execute(
             "INSERT INTO eval_result (label, stage, provenance, gold_sha256, questions_sha256,"
             " reviewed_share, blind_summary, metrics, from_file)"
             " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
@@ -131,9 +175,7 @@ def write_record(
                 reviewed_share, None if blind_summary is None else Jsonb(blind_summary),
                 Jsonb(metrics), from_file,
             ),
-        ).fetchone()
-        assert row is not None
-        record = int(row[0])
+        ))
         path = review_file(record) if callable(review_file) else review_file
         if path is not None:
             conn.execute("UPDATE eval_result SET review_file = %s WHERE id = %s", (path, record))
@@ -153,13 +195,13 @@ def write_record(
 def record_review_time(
     conn: psycopg.Connection, settings: Settings, *,
     values: int, screen_seconds: int, page_seconds: int, label: str,
-) -> dict[str, Any]:
+) -> ReviewTimeRecord:
     """Write the SC-004 time measurement of the screen against the queue page (12e, R-9)."""
     if values < 1:
         raise UserError("--values: целое число значений, не меньше 1")
     if screen_seconds <= 0 or page_seconds <= 0:
         raise UserError("Время экрана и страницы должно быть больше нуля")
-    metrics: dict[str, Any] = {
+    metrics: ReviewTimeMetrics = {
         "values": values,
         "screen_seconds": screen_seconds,
         "page_seconds": page_seconds,
@@ -185,7 +227,7 @@ def reviewed_share(conn: psycopg.Connection) -> float | None:
     return reviewed / total if total else None
 
 
-def latest_blind_summary(conn: psycopg.Connection) -> dict[str, Any] | None:
+def latest_blind_summary(conn: psycopg.Connection) -> BlindSummary | None:
     """`metrics` of the latest `gold_blind` record, or None."""
     row = conn.execute(
         "SELECT id, metrics FROM eval_result WHERE stage = %s ORDER BY id DESC LIMIT 1",
@@ -193,8 +235,8 @@ def latest_blind_summary(conn: psycopg.Connection) -> dict[str, Any] | None:
     ).fetchone()
     if row is None:
         return None
-    summary: dict[str, Any] = dict(row[1])
-    summary["record"] = row[0]
+    record, stored = row
+    summary: BlindSummary = {**stored, "record": record}
     return summary
 
 
@@ -211,14 +253,6 @@ def write_csv(path: Path, header: Sequence[str], rows: Sequence[Sequence[str]]) 
     writer.writerows(rows)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(buffer.getvalue(), encoding="utf-8-sig")
-
-
-def relative_label(path: Path, data_dir: Path) -> str:
-    """Relative to the data folder when inside it, else only the file name."""
-    try:
-        return path.resolve().relative_to(data_dir.resolve()).as_posix()
-    except ValueError:
-        return path.name
 
 
 # --- system values ----------------------------------------------------------------------------
@@ -240,7 +274,7 @@ class Collected:
     provenance: dict[str, Any]
 
 
-def _collect_extraction(
+def collect_extraction(
     conn: psycopg.Connection, documents: Sequence[str], fields: Sequence[str]
 ) -> Collected:
     text_sha: dict[str, str] = dict(
@@ -290,7 +324,7 @@ def _collect_rules(
             " AND EXISTS (SELECT 1 FROM clause WHERE document_id = %s)",
             (doc, doc),
         ).fetchone()
-        if not ready or not ready[0]:
+        if ready is None or not ready[0]:
             continue  # no text or no parse: the pairs have no result
         found = review._load_rules(conn, doc)
         for name in fields:
@@ -372,10 +406,10 @@ class FieldsRecord:
     review_file: str
     gold_version: str
     reviewed_share: float | None
-    blind: dict[str, Any] | None
+    blind: BlindSummary | None
 
 
-def _gold_rows(conn: psycopg.Connection) -> tuple[dict[tuple[str, str], GoldValue], dict[
+def gold_rows(conn: psycopg.Connection) -> tuple[dict[tuple[str, str], GoldValue], dict[
     tuple[str, str], list[str]
 ]]:
     gold: dict[tuple[str, str], GoldValue] = {}
@@ -400,7 +434,7 @@ def _fields_of(
     }[field_set]
 
 
-def _metrics(totals: outcomes.Totals) -> dict[str, Any]:
+def _metrics(totals: outcomes.Totals) -> FieldsMetrics:
     def counts(c: outcomes.OutcomeCounts) -> dict[str, int]:
         return {o.value: c.counts[o] for o in Outcome}
 
@@ -433,14 +467,14 @@ def compare_fields(
     field_set: FieldSet | None,
 ) -> FieldsRecord:
     """Compare the system values with the gold set and write one record (research R-7)."""
-    gold, written = _gold_rows(conn)
+    gold, written = gold_rows(conn)
     if not gold:
         raise UserError(
             "Сравнивать не с чем: эталон пуст. Загрузите его: docreader eval load ФАЙЛ"
         )
     fields = _fields_of(field_set, {name for _, name in gold})
     names = [f.name for f in fields]
-    documents = [d for (d,) in conn.execute("SELECT id FROM document ORDER BY id").fetchall()]
+    documents = registry.document_ids(conn)
 
     shown: dict[tuple[str, str], Shown] = {}
     if from_file is not None:
@@ -458,7 +492,7 @@ def compare_fields(
         collected = (
             _collect_rules(conn, documents, names)
             if source == "rules"
-            else _collect_extraction(conn, documents, names)
+            else collect_extraction(conn, documents, names)
         )
         values, shown, provenance = collected.values, collected.shown, collected.provenance
         stage = EvalStage.RULES if source == "rules" else EvalStage.FIELDS
@@ -511,351 +545,19 @@ def compare_fields(
         questions_sha256=None, reviewed_share=share, blind_summary=blind, metrics=metrics,
         cases=rows_out, review_file=write_review, from_file=from_label,
     )
-    review_file = conn.execute(
+    (review_file_name,) = db.fetch_row(conn.execute(
         "SELECT review_file FROM eval_result WHERE id = %s", (record,)
-    ).fetchone()
-    assert review_file is not None
+    ))
     return FieldsRecord(
         record=record, stage=stage.value, label=label,
         source="file" if from_file is not None else source, pairs=len(cases), totals=totals,
-        provenance=provenance, review_file=review_file[0], gold_version=gold_version,
+        provenance=provenance, review_file=review_file_name, gold_version=gold_version,
         reviewed_share=share, blind=blind,
     )
 
 
-# --- the rule usefulness report (feature 06, research R-10) -----------------------------------
-
-_DECISION_FLAGS = frozenset({"human_confirmed", "human_corrected", "human_absent",
-                             checks.SYSTEM_CHANGED})
-_QUEUE = (checks.FieldStatus.NEEDS_REVIEW.value, checks.FieldStatus.REJECTED.value)
-
-
-@dataclass(frozen=True)
-class CheckReportRecord:
-    """The written record of `check report`: counts, ids and rule codes only."""
-
-    record: int
-    label: str
-    gold_version: str
-    metrics: dict[str, Any]
-    no_gold: int
-    stale: int
-    review_file: str
-
-
-def _decision_free_statuses(
-    conn: psycopg.Connection, settings: Settings, doc: str
-) -> dict[str, str]:
-    """Status of every field of a document as the rules give it, without any decision."""
-    stored = {
-        field: (status, set(flags))
-        for field, status, flags in conn.execute(
-            "SELECT field, status, flags FROM field_status WHERE document_id = %s", (doc,)
-        )
-    }
-    if not any(flags & _DECISION_FLAGS for _, flags in stored.values()):
-        return {f: status for f, (status, _) in stored.items()}
-    loaded = checks.load_document(conn, doc)
-    assert loaded is not None  # fresh checks exist only for a document with extraction
-    evaluated = checks.evaluate_document(
-        loaded[0], settings.checks, document_needs_review=checks.document_needs_review(conn, doc)
-    )
-    return {f: ev.status.status.value for f, ev in evaluated.items()}
-
-
-def check_report(conn: psycopg.Connection, settings: Settings, *, label: str) -> CheckReportRecord:
-    """Measure the rules against the gold set and write one record of stage `checks`."""
-    gold, written = _gold_rows(conn)
-    if not gold:
-        raise UserError(
-            "Нет эталона: отчёт о пользе правил считается по нему. "
-            "Загрузите его: docreader eval load ФАЙЛ"
-        )
-    gold_docs = {doc for doc, _ in gold}
-    fresh, stale = checks.split_fresh(conn, settings, checks.documents_with_extraction(conn))
-    no_gold = sum(d not in gold_docs for d in (*fresh, *stale))
-    stale_count = sum(d in gold_docs for d in stale)
-    docs = [d for d in fresh if d in gold_docs]
-    fields = list(catalog.PROTOTYPE)
-    collected = _collect_extraction(conn, docs, [f.name for f in fields])
-    fired: dict[tuple[str, str], list[str]] = {}
-    for doc, field, rule in conn.execute(
-        "SELECT document_id, field, rule FROM field_check WHERE document_id = ANY(%s)"
-        " AND outcome = 'violated' ORDER BY rule", (docs,)
-    ):
-        fired.setdefault((doc, field), []).append(rule)
-    check_runs = sorted({r for (r,) in conn.execute(
-        "SELECT DISTINCT run_id FROM field_status WHERE document_id = ANY(%s)", (docs,)
-    )})
-    cases: list[outcomes.CheckCase] = []
-    rows_out: list[CaseRow] = []
-    csv_rows: list[list[str]] = []
-    for doc in docs:
-        statuses = _decision_free_statuses(conn, settings, doc)
-        for field in fields:
-            pair = (doc, field.name)
-            g = gold.get(pair)
-            result = outcomes.field_outcome(
-                field, g, collected.values.get(pair), extracted=True
-            )
-            verdict = outcomes.check_outcome(result.outcome, statuses[field.name] in _QUEUE)
-            if verdict is None:
-                continue
-            rules_fired = tuple(sorted(fired.get(pair, ())))
-            cases.append(outcomes.CheckCase(doc, field.name, verdict, rules_fired))
-            rows_out.append(CaseRow(
-                f"{doc}/{field.name}", doc, verdict.value, gold_fingerprint(g),
-                field=field.name, flags=rules_fired,
-            ))
-            assert g is not None  # a pair with a verdict is labelled
-            s = collected.shown.get(pair)
-            csv_rows.append([
-                doc, field.name, verdict.value, GOLD_SEPARATOR.join(rules_fired),
-                s.value if s else "",
-                ABSENT_WORD if g.state is GoldState.ABSENT else GOLD_SEPARATOR.join(written[pair]),
-            ])
-    metrics = outcomes.check_metrics(cases)
-    gold_version = current_sha256(conn)
-    provenance: dict[str, Any] = {
-        "checks_version": checks.CHECKS_VERSION,
-        "settings": asdict(settings.checks),
-        "extraction_runs": [r["id"] for r in collected.provenance["runs"]],
-        "check_runs": check_runs,
-    }
-    now = datetime.now()
-
-    def write_review(record: int) -> str:
-        path = review_path(settings.data_dir, "checks", record, now)
-        write_csv(
-            path, ("document_id", "field", "outcome", "rules", "system", "gold"), csv_rows
-        )
-        return relative_label(path, settings.data_dir)
-
-    record = write_record(
-        conn, stage=EvalStage.CHECKS, label=label, provenance=provenance,
-        gold_sha256=gold_version, questions_sha256=None, reviewed_share=reviewed_share(conn),
-        blind_summary=latest_blind_summary(conn), metrics=metrics, cases=rows_out,
-        review_file=write_review, from_file=None,
-    )
-    row = conn.execute("SELECT review_file FROM eval_result WHERE id = %s", (record,)).fetchone()
-    assert row is not None
-    return CheckReportRecord(
-        record, label, gold_version, metrics, no_gold, stale_count, row[0]
-    )
-
-
-# --- the search measurement (research R-12) ----------------------------------------------------
-
-SEARCH_RESULTS_FORMAT = "docreader-search-results/1"
-SEARCH_VARIANTS = (EvalStage.SEARCH_PLAIN.value, EvalStage.SEARCH_RERANK.value)
-
-
-@dataclass(frozen=True)
-class SearchReport:
-    records: dict[str, int]
-    variants: dict[str, dict[str, Any]]
-    questions: int
-    review_file: str
-    no_answer: int = 0
-    table: int = 0
-    unspecified: int = 0  # has an answer, not a table, but no clause is given: out of metrics
-
-
-@dataclass(frozen=True)
-class _Question:
-    key: str
-    document_id: str
-    text: str
-    kind: str
-    has_answer: bool
-    clause_keys: tuple[str, ...]
-
-    @property
-    def participates(self) -> bool:
-        return self.has_answer and self.kind != "table" and bool(self.clause_keys)
-
-
-def _read_search_file(path: Path) -> tuple[dict[str, dict[str, list[str]]], str]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise UserError(f"файл результатов поиска не читается: {path.name}") from None
-    if not isinstance(data, dict) or data.get("format") != SEARCH_RESULTS_FORMAT:
-        raise UserError(f"Ожидается файл формата {SEARCH_RESULTS_FORMAT}")
-    variants = data.get("variants")
-    if not isinstance(variants, dict):
-        raise UserError("В файле результатов поиска нет раздела variants")
-    out: dict[str, dict[str, list[str]]] = {}
-    for name in SEARCH_VARIANTS:
-        part = variants.get(name, {})
-        if not isinstance(part, dict) or not all(
-            isinstance(v, list) and all(isinstance(c, str) for c in v) for v in part.values()
-        ):
-            raise UserError(f"В файле результатов поиска раздел {name} записан неверно")
-        out[name] = part
-    source = data.get("source")
-    return out, source if isinstance(source, str) else ""
-
-
-def measure_search(
-    conn: psycopg.Connection,
-    settings: Settings,
-    *,
-    label: str,
-    from_file: Path | None,
-    data_dir: Path,
-) -> SearchReport:
-    """Measure the places of the correct clauses without and with the reranker and write
-    two records with one label. The calls equal `scripts/quickstart_search.py` (SC-007)."""
-    rows = conn.execute(
-        "SELECT key, document_id, text, kind, has_answer, clause_keys FROM gold_question"
-        " ORDER BY key"
-    ).fetchall()
-    asked = [_Question(k, d, t, kd, a, tuple(c)) for k, d, t, kd, a, c in rows]
-    if not asked:
-        raise UserError(
-            "Нет вопросов для замера. Загрузите их: docreader eval questions load ФАЙЛ"
-        )
-    found: dict[str, dict[str, list[str]]] = {name: {} for name in SEARCH_VARIANTS}
-    provenance: dict[str, Any]
-    from_label: str | None = None
-    if from_file is not None:
-        found, file_source = _read_search_file(from_file)
-        provenance = {"code_version": code_version(), "source": file_source}
-        from_label = relative_label(from_file, data_dir)
-    else:
-        embedder = embedding.load_embedder(settings.embedding)
-        ranker = reranker.load_reranker(settings.reranker)
-        embedding_model = embedder.check().served_model
-        reranker_model = ranker.check().served_model
-        cfg = settings.search
-        for q in asked:
-            if not q.participates:
-                continue
-            off = search.search(
-                conn, settings, q.text, document_id=q.document_id, rerank=False,
-                results=cfg.rerank_candidates, embedder=embedder,
-            )
-            on = search.search(
-                conn, settings, q.text, document_id=q.document_id, rerank=True,
-                results=cfg.rerank_candidates, embedder=embedder, reranker=ranker,
-            )
-            found["search_plain"][q.key] = [h.clause_id for h in off.hits]
-            found["search_rerank"][q.key] = [h.clause_id for h in on.hits]
-        provenance = {
-            "code_version": code_version(), "embedding_model": embedding_model,
-            "reranker_model": reranker_model,
-            "reranker_settings": asdict(settings.reranker),
-            "search": {
-                "candidates": cfg.candidates, "rrf_k": cfg.rrf_k,
-                "rerank_candidates": cfg.rerank_candidates,
-            },
-        }
-
-    places: dict[str, dict[str, int | None]] = {name: {} for name in SEARCH_VARIANTS}
-    for name in SEARCH_VARIANTS:
-        for q in asked:
-            if q.participates:
-                places[name][q.key] = outcomes.search_place(
-                    found[name].get(q.key, []), q.clause_keys
-                )
-    questions_version = questions.current_sha256(conn)
-    now = datetime.now()
-    metrics: dict[str, dict[str, Any]] = {}
-    ids: dict[str, int] = {}
-    with conn.transaction():
-        for name in SEARCH_VARIANTS:
-            cases = [
-                outcomes.SearchCase(q.key, places[name].get(q.key), not q.participates)
-                for q in asked
-            ]
-            metrics[name] = outcomes.search_metrics(cases).as_dict()
-            rows_out = []
-            for q in asked:
-                flags = () if q.participates else (outcomes.EXCLUDED,)
-                fingerprint = hashlib.sha256(
-                    ("\x1f".join(q.clause_keys) + "\t" + ",".join(flags)).encode("utf-8")
-                ).hexdigest()[:16]
-                rows_out.append(CaseRow(
-                    q.key, q.document_id, None, fingerprint, question_key=q.key,
-                    place=places[name].get(q.key), flags=flags,
-                ))
-            ids[name] = write_record(
-                conn,
-                stage=EvalStage(name), label=label, provenance=provenance, gold_sha256=None,
-                questions_sha256=questions_version, reviewed_share=None, blind_summary=None,
-                metrics=metrics[name], cases=rows_out, review_file=None, from_file=from_label,
-            )
-        path = review_path(
-            data_dir, "search", 0, now
-        ).with_name(
-            f"search-{ids['search_plain']}-{ids['search_rerank']}-{now:%Y%m%d-%H%M%S}.csv"
-        )
-        csv_rows = []
-        for q in asked:
-            top5 = [", ".join(found[name].get(q.key, [])[:5]) for name in SEARCH_VARIANTS]
-            shown_places = [
-                "" if not q.participates or places[name][q.key] is None
-                else str(places[name][q.key])
-                for name in SEARCH_VARIANTS
-            ]
-            csv_rows.append([
-                q.key, q.document_id, q.text, ", ".join(q.clause_keys),
-                *shown_places, *(top5 if q.participates else ["", ""]),
-            ])
-        write_csv(
-            path,
-            ("question_key", "document_id", "question", "correct_clauses", "place_plain",
-             "place_rerank", "top5_plain", "top5_rerank"),
-            csv_rows,
-        )
-        review_label = relative_label(path, data_dir)
-        conn.execute(
-            "UPDATE eval_result SET review_file = %s WHERE id = ANY(%s)",
-            (review_label, list(ids.values())),
-        )
-    return SearchReport(
-        records=ids, variants=metrics, questions=len(asked), review_file=review_label,
-        no_answer=sum(1 for q in asked if not q.has_answer),
-        table=sum(1 for q in asked if q.has_answer and q.kind == "table"),
-        unspecified=sum(
-            1 for q in asked if q.has_answer and q.kind != "table" and not q.clause_keys
-        ),
-    )
-
-
-# --- files in the data folder -----------------------------------------------------------------
-
-
-def new_file_path(
-    data_dir: Path, out: Path | None, name: str, now: datetime | None = None
-) -> Path:
-    """Where a new CSV goes: `--out` inside the data folder, else `eval/<name>-<time>.csv`.
-    Never over an existing file: an explicit `--out` that exists is refused, a generated
-    name gets a counter."""
-    if out is not None:
-        try:
-            out.resolve().relative_to(data_dir.resolve())
-        except ValueError:
-            raise UserError(
-                "Файл можно записать только в папку данных (DOCREADER_DATA_DIR): "
-                "значения договоров не выносятся из неё"
-            ) from None
-        if out.exists():
-            raise UserError(f"Файл {out.name} уже есть — укажите другой путь, поверх не пишу")
-        return out
-    stamp = f"{now or datetime.now():%Y%m%d-%H%M%S}"
-    path = data_dir / "eval" / f"{name}-{stamp}.csv"
-    counter = 1
-    while path.exists():
-        counter += 1
-        path = data_dir / "eval" / f"{name}-{stamp}-{counter}.csv"
-    return path
-
-
 # --- the results table (research R-13) --------------------------------------------------------
 
-SEARCH_STAGES = frozenset({EvalStage.SEARCH_PLAIN.value, EvalStage.SEARCH_RERANK.value})
 SEARCH_FILTERS = ("first", "top5", "found", "not_found", "excluded")
 
 
@@ -870,7 +572,7 @@ class ResultRow:
     gold_version: str | None  # the questions version for the search stages
     current_gold: bool
     reviewed_share: float | None
-    blind: dict[str, Any] | None
+    blind: BlindSummary | None
     metrics: dict[str, Any]
     review_file: str | None
     provenance: dict[str, Any]
@@ -878,7 +580,7 @@ class ResultRow:
 
 def _row(conn: psycopg.Connection, raw: Sequence[Any]) -> ResultRow:
     (rid, created, label, stage, prov, gold_sha, q_sha, share, blind, metrics, review_file) = raw
-    search = stage in SEARCH_STAGES
+    search = stage in outcomes.SEARCH_STAGES
     version = q_sha if search else gold_sha
     if version is None:
         current = False
@@ -954,7 +656,7 @@ def show_record(
 ) -> ShownRecord:
     """The metrics of a record and its cases by the filter (SC-004)."""
     row = _record(conn, record)
-    search = row.stage in SEARCH_STAGES
+    search = row.stage in outcomes.SEARCH_STAGES
     if outcome is not None:
         allowed = (
             SEARCH_FILTERS if search
@@ -1012,7 +714,7 @@ def compare_records(conn: psycopg.Connection, a: int, b: int) -> CompareReport:
     return CompareReport(ra, rb, comparison)
 
 
-def blind_text(blind: dict[str, Any] | None) -> str:
+def blind_text(blind: BlindSummary | None) -> str:
     """«3 из 28» of the latest blind control, or an empty string."""
     if not blind or "confirmed_pairs" not in blind:
         return ""

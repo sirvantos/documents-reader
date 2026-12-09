@@ -1570,9 +1570,18 @@ def extraction_truth(variant: str) -> dict[str, object]:
     }
 
 
-def make_extraction_contract(path: str | Path, variant: str = "base") -> Path:
-    """One synthetic contract of feature 05 (R-14), the PDF only."""
-    return _write(Path(path), _extraction_pdf(_variant(variant).pages))
+def make_extraction_contract(
+    path: str | Path, variant: str = "base", *, truth: bool = False
+) -> Path:
+    """One synthetic contract of feature 05 (R-14): the PDF, and with `truth` its companion
+    `<name>.truth.json` (the recording commands take a PDF only with it, F-009)."""
+    pdf = _write(Path(path), _extraction_pdf(_variant(variant).pages))
+    if truth:
+        pdf.with_suffix(".truth.json").write_text(
+            json.dumps(extraction_truth(variant), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    return pdf
 
 
 def make_extraction_contracts(directory: str | Path) -> list[Path]:
@@ -1585,11 +1594,7 @@ def make_extraction_contracts(directory: str | Path) -> list[Path]:
     root.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
     for name in _EXTRACTION_VARIANTS:
-        paths.append(make_extraction_contract(root / f"{name}.pdf", name))
-        (root / f"{name}.truth.json").write_text(
-            json.dumps(extraction_truth(name), ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        paths.append(make_extraction_contract(root / f"{name}.pdf", name, truth=True))
     return paths
 
 

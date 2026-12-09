@@ -18,6 +18,7 @@ Privacy guards (principle I; FR-001, FR-003, FR-011):
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import shutil
@@ -25,8 +26,8 @@ import socket
 import threading
 import time
 import webbrowser
-from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -54,8 +55,8 @@ from docreader import (
     table_answer,
 )
 from docreader.checks import DecisionKind
-from docreader.config import Settings
-from docreader.errors import DocreaderError
+from docreader.config import Settings, inside_data_dir
+from docreader.errors import DocreaderError, UserError
 from docreader.ids import parse_document_id
 
 HOST = "127.0.0.1"
@@ -79,9 +80,14 @@ class _Launchable(Protocol):
     def launch(self, *args: Any, **kwargs: Any) -> Any: ...
 
 
+def uploads_root(settings: Settings) -> Path:
+    """The folder of every port's temp folder: browser uploads live only under it (F-005)."""
+    return settings.data_dir / "screen" / "tmp"
+
+
 def screen_temp_dir(settings: Settings, port: int) -> Path:
     """Gradio's folder for copies of served files: inside the data folder, one per port."""
-    return settings.data_dir / "screen" / "tmp" / str(port)
+    return uploads_root(settings) / str(port)
 
 
 def clear_temp_dir(settings: Settings, port: int) -> None:
@@ -113,13 +119,43 @@ def port_free(port: int) -> bool:
     return True
 
 
+# A screen handler waits at most this long for a row a command holds (F-048), then says so
+SCREEN_LOCK_TIMEOUT_MS = 5000
+SCREEN_BUSY = "Данные сейчас меняет другая команда — повторите через несколько секунд"
+
+
+@contextlib.contextmanager
+def screen_connection(settings: Settings) -> Iterator[psycopg.Connection]:
+    """A database connection of one screen handler: lock waits are bounded, a wait that runs
+    out becomes `UserError(SCREEN_BUSY)` (the handlers show DocreaderError texts)."""
+    conn = db.connect(settings, lock_timeout_ms=SCREEN_LOCK_TIMEOUT_MS)
+    try:
+        yield conn
+    except psycopg.errors.LockNotAvailable:
+        raise UserError(SCREEN_BUSY) from None
+    finally:
+        conn.close()
+
+
+SERVED_HOSTS = (HOST, "localhost")  # the `Host` names the screen answers to (any port)
+
+
 def launch_local(app: _Launchable, port: int, *, theme: Any = None) -> Any:
     """Start `app` on `HOST:port` without blocking; the only call of `launch` in the project.
 
     `theme` is passed through (Gradio 6 takes it in `launch`); there is no address parameter.
     The page head is always `REVIEW_KEYS_JS` (the keys of the queue tab, no external link).
+    Only `Host: 127.0.0.1` or `localhost` is served (F-014): Gradio checks the `Origin` only
+    against a local `Host`, so a page whose name is made to resolve to 127.0.0.1 (DNS
+    rebinding) would otherwise be same-origin and could read the screen and write decisions.
     """
+    from starlette.middleware import Middleware
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
+
     return app.launch(
+        app_kwargs={
+            "middleware": [Middleware(TrustedHostMiddleware, allowed_hosts=list(SERVED_HOSTS))]
+        },
         theme=theme,
         head=REVIEW_KEYS_JS,
         server_name=HOST,
@@ -150,11 +186,8 @@ def page_state(settings: Settings) -> tuple[dict[str, str], bool]:
     """Area texts and whether the services let the questions ask (processing aside)."""
     areas = ("questions", "documents", "fields", "queue", "page")
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             count = len(registry.list_documents(conn))
-        finally:
-            conn.close()
         statuses = screenview.service_statuses(settings)
     except DocreaderError as exc:  # the database went away after the start
         return {area: str(exc) for area in areas}, False
@@ -209,9 +242,12 @@ class PageArea:
     next_place: bool
 
 
+PAGES_FOLDER = "pages"
+
+
 def page_images_dir(settings: Settings, port: int) -> Path:
     """Page images of the view: inside the screen's temp folder, cleared at start and stop."""
-    return screen_temp_dir(settings, port) / "pages"
+    return screen_temp_dir(settings, port) / PAGES_FOLDER
 
 
 def _kept(state: PageAreaState | None, message: str) -> PageArea:
@@ -226,13 +262,10 @@ def _open_area(
     settings: Settings, port: int, request: pageview.PageRequest, state: PageAreaState | None
 ) -> PageArea:
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             view = pageview.open_view(
                 conn, settings, request, image_dir=page_images_dir(settings, port)
             )
-        finally:
-            conn.close()
     except DocreaderError as exc:
         return _kept(state, str(exc))
     lines = [n.text for n in view.notes]
@@ -399,8 +432,7 @@ def question_ask(
         return QuestionArea(kept, refusal, ok=False)
     manual = None if route == "auto" else route
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             with _MODEL_LOCK:
                 routed = asking.ask_routed(
                     conn, settings, question, document_id, route=manual
@@ -415,8 +447,6 @@ def question_ask(
                 status = render.table_head(routed.table)
             else:  # ask_routed always sets one of the two
                 raise AssertionError("routed answer without text or table")
-        finally:
-            conn.close()
     except DocreaderError as exc:
         return QuestionArea(kept, str(exc), ok=False)
     warnings = (
@@ -454,14 +484,11 @@ def question_views(
     has_table = any(e.table is not None for e in history)
     fingerprint: str | None = None
     registry_ids: set[str] = set()
-    conn = db.connect(settings)
-    try:
+    with screen_connection(settings) as conn:
         current = _text_sums(conn, documents)
         if has_table:
             fingerprint = asking.table_fingerprint(conn, settings)
-            registry_ids = {row[0] for row in conn.execute("SELECT id FROM document")}
-    finally:
-        conn.close()
+            registry_ids = set(registry.document_ids(conn))
     views: list[tuple[routeview.RouteLineView, questionview.AnswerView | routeview.TableView]]
     views = []
     for e in history:
@@ -529,15 +556,17 @@ def document_open(
     table whose `message` is the reason. Prints, logs and writes nothing.
     """
     seq = parse_document_id(document_id)
-    conn = db.connect(settings)
-    try:
+    with screen_connection(settings) as conn:
         table = _fields_table(conn, settings, seq, document_id)
         shown = registry.show_document(conn, settings, seq)
         row = registry.find_document(conn, seq)
-    finally:
-        conn.close()
-    assert row is not None  # show_document raised for an unknown document
-    details = docview.build_details(shown, pageview.copy_state(settings, row))
+    if row is None:  # show_document raised for an unknown one: only a vanished row gets here
+        raise RuntimeError(f"document {document_id} disappeared while it was opened")
+    try:
+        copy = pageview.copy_state(settings, row)
+    except UserError:  # the stored path leads out of the folder of copies (F-007)
+        copy = "missing"  # not opened there: for the screen the copy is not where it belongs
+    details = docview.build_details(shown, copy)
     return DocumentArea(
         table, page_show(settings, port, document_id, "", None, state), details
     )
@@ -561,11 +590,8 @@ def _fields_table(
 def field_link(settings: Settings, document_id: str, field: str) -> questionview.Link | None:
     """The «Открыть» link of one field's row in the field table, or None without a quote."""
     seq = parse_document_id(document_id)
-    conn = db.connect(settings)
-    try:
+    with screen_connection(settings) as conn:
         table = _fields_table(conn, settings, seq, document_id)
-    finally:
-        conn.close()
     for group in table.groups:
         for row in group.rows:
             if row.field == field:
@@ -593,11 +619,8 @@ def answer_cell_open(
     if target is None:
         return CellOpen("none", None, None, None, "")
     doc, field = target
-    conn = db.connect(settings)
-    try:
+    with screen_connection(settings) as conn:
         known = registry.find_document(conn, parse_document_id(doc)) is not None
-    finally:
-        conn.close()
     if not known:
         return CellOpen("removed", doc, None, None, f"Договор {doc} удалён из реестра")
     link = field_link(settings, doc, field) if field is not None else None
@@ -655,8 +678,7 @@ def field_decide(
     label = catalog.field(field).label
     message = error = ""
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             if action == "undo":
                 decisions.undo(conn, settings, doc, field, shown)
                 message = f"Решение отменено: {label}"
@@ -667,8 +689,6 @@ def field_decide(
                     decision = decisions.Decision(DecisionKind(action), None, None, None)
                 decisions.decide(conn, settings, shown, decision)
                 message = f"Сохранено: {label} — {_decision_words(action, decision.value_text)}"
-        finally:
-            conn.close()
     except decisions.Conflict as exc:
         message = str(exc)
     except decisions.DecisionRejected as exc:
@@ -862,16 +882,13 @@ def queue_view(settings: Settings, port: int, state: QueueState | None) -> Queue
     """
     kept = state or _NO_CARD
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             cards = check_queue.queue_cards(conn, settings)
             keys = [c["key"] for c in cards]
             current = kept.current
             if current not in keys:
                 current = next_card(keys, current, kept.skipped)
             return _queue_show(conn, settings, port, cards, current, kept.skipped, "")
-        finally:
-            conn.close()
     except DocreaderError as exc:
         return _queue_failed(state, str(exc))
     except psycopg.Error:
@@ -926,8 +943,7 @@ def queue_decide(
     message = ""
     first = False
     try:
-        conn = db.connect(settings)
-        try:
+        with screen_connection(settings) as conn:
             if action == "skip":
                 skipped = skipped | {current}
             else:
@@ -938,8 +954,6 @@ def queue_decide(
             keys = [c["key"] for c in cards]
             after = next_card(keys, None if first else current, skipped)
             return _queue_show(conn, settings, port, cards, after, skipped, message)
-        finally:
-            conn.close()
     except DocreaderError as exc:
         return _queue_failed(state, str(exc))
     except psycopg.Error:
@@ -955,19 +969,17 @@ def page_open_number(
 
 def documents_load(settings: Settings) -> tuple[docview.DocListRow, ...]:
     """The rows of the list: registry documents with their party cells and stage words."""
-    conn = db.connect(settings)
-    try:
+    with screen_connection(settings) as conn:
         return docview.build_rows(
             registry.list_documents(conn), table_answer.load_rows(conn, settings)
         )
-    finally:
-        conn.close()
 
 
 _JOBS: dict[tuple[Path, str], screenjob.ProcessJob] = {}
 _JOBS_LOCK = threading.Lock()
 NOTHING_CHOSEN = "Выберите папку или PDF-файлы"
 NO_IDS = "Укажите ID документов, например D-0002"
+NOT_UPLOADED = "Файлы не из загрузки экрана не принимаются — выберите их заново"
 
 
 def process_job(settings: Settings) -> screenjob.ProcessJob:
@@ -997,12 +1009,28 @@ class IntakeTick:
     refresh: bool
 
 
-def _chosen_paths(*groups: Sequence[str] | None) -> list[Path]:
-    seen: dict[str, None] = {}
+def chosen_uploads(settings: Settings, *groups: Sequence[str] | None) -> list[Path]:
+    """The files chosen in the browser, each once, resolved inside the upload folders.
+
+    The paths come from the browser. Gradio puts each upload in a folder of its own,
+    `<port>/<hash>/<name>` under `uploads_root` (a folder upload keeps its subfolders below
+    `<hash>`); anything else — outside, a link out, a folder, a file directly in `<port>/`,
+    the page images in `<port>/pages/` — is `UserError` for the whole choice, so nothing
+    else is taken in or deleted (F-005). Every port's folder counts: one local user.
+    """
+    root = uploads_root(settings).resolve()
+    seen: dict[Path, None] = {}
     for group in groups:
         for item in group or ():
-            seen.setdefault(str(item), None)
-    return [Path(item) for item in seen]
+            try:
+                path = inside_data_dir(Path(item), root)
+            except UserError:
+                raise UserError(NOT_UPLOADED) from None
+            parts = path.relative_to(root).parts
+            if len(parts) < 3 or parts[1] == PAGES_FOLDER or not path.is_file():
+                raise UserError(NOT_UPLOADED)
+            seen.setdefault(path, None)
+    return list(seen)
 
 
 def _step(job: screenjob.ProcessJob, message: str | None) -> IntakeStep:
@@ -1014,7 +1042,10 @@ def intake_start(
 ) -> IntakeStep:
     """Take in the chosen folder files and PDFs and process them (FR-001, FR-003)."""
     job = process_job(settings)
-    paths = _chosen_paths(folder_files, files)
+    try:
+        paths = chosen_uploads(settings, folder_files, files)
+    except UserError as exc:
+        return _step(job, str(exc))
     if not paths:
         return _step(job, NOTHING_CHOSEN)
     return _step(job, job.start(screenjob.upload_request(paths), uploads=paths))
@@ -1088,555 +1119,625 @@ def _wait_for_stop() -> None:
         time.sleep(3600)
 
 
-def run(settings: Settings, port: int, open_browser: bool) -> None:
-    """Serve the screen on this machine until Ctrl+C (contracts/cli.md)."""
-    prepare_environment(settings, port)
-    clear_temp_dir(settings, port)
-    import gradio as gr  # after prepare_environment (research R-2)
+@dataclass(frozen=True)
+class _PageParts:
+    """The page view components (made first, not drawn): the question window's buttons name
+    them as outputs while they stand in the right column."""
 
-    titles = {a.area: a.title for a in screenview.build_screen_view(0, []).areas}
-    texts: dict[str, Any] = {}
+    document: Any
+    quote: Any
+    page_number: Any
+    show_button: Any
+    prev_button: Any
+    next_button: Any
+    part_button: Any
+    place_button: Any
+    image: Any
+    notes: Any
+    area_state: Any
 
-    def area(name: str) -> None:
-        gr.Markdown(f"### {titles[name]}")
-        texts[name] = gr.Markdown("")
+    @property
+    def outputs(self) -> list[Any]:
+        return [
+            self.image, self.notes, self.area_state, self.page_number, self.part_button,
+            self.place_button,
+        ]
 
-    app = gr.Blocks(title="docreader", analytics_enabled=False)
-    # Gradio sets this to "True" when analytics are off; restore the pinned value (R-2)
-    os.environ["HF_HUB_DISABLE_TELEMETRY"] = _SAFE_ENV["HF_HUB_DISABLE_TELEMETRY"]
-    with app:
-        # the page view components are made first (not drawn) so that the buttons of the
-        # question window, in the left column, can name them as outputs
-        document = gr.Textbox(label="Документ", placeholder="D-0001", scale=1, render=False)
-        quote = gr.Textbox(
-            label="Цитата", placeholder="текст цитаты или #1234-1302", scale=3, render=False
-        )
-        # no `minimum`: an empty field comes as 0 and the handler reads it as no page
-        page_number = gr.Number(label="Страница", precision=0, scale=1, render=False)
-        show_button = gr.Button("Показать", variant="primary", scale=1, render=False)
-        prev_button = gr.Button("◀", scale=0, render=False)
-        next_button = gr.Button("▶", scale=0, render=False)
-        part_button = gr.Button("Следующая часть", visible=False, render=False)
-        place_button = gr.Button("Следующее место", visible=False, render=False)
-        image = gr.Image(
+    @property
+    def link_outputs(self) -> list[Any]:
+        return [*self.outputs, self.document, self.quote]
+
+
+@dataclass(frozen=True)
+class QuestionsTab:
+    """The «Вопросы» tab: its components, handlers and the wiring to run after the layout."""
+
+    question_box: Any
+    question_doc: Any
+    route_radio: Any
+    ask_button: Any
+    ask_status: Any
+    history: Any
+    on_busy: Callable[[], tuple[Any, Any, str]]
+    on_ask: Callable[..., tuple[list[QuestionEntry], str, Any, Any, Any]]
+    wire: Callable[[], None]
+
+    @property
+    def inputs_ui(self) -> list[Any]:
+        """The input and the button, switched off while an answer is made."""
+        return [self.question_box, self.ask_button]
+
+
+@dataclass(frozen=True)
+class DocumentsTab:
+    """The «Документы» tab: components, handlers, wiring."""
+
+    refresh_button: Any
+    filter_box: Any
+    doc_list: Any
+    list_rows: Any
+    shown_rows: Any
+    review_text: Any
+    details_text: Any
+    pages_box: Any
+    pages_table: Any
+    selected: Any
+    on_filter: Callable[..., tuple[Any, Any, str]]
+    on_list_refresh: Callable[[str | None], tuple[Any, Any, Any, str]]
+    on_select: Callable[..., list[Any]]
+    on_page_row: Callable[..., list[Any]]
+    wire: Callable[[], None]
+
+
+@dataclass(frozen=True)
+class QueueTab:
+    """The «Очередь» tab: components, handlers, wiring."""
+
+    state: Any
+    outputs: list[Any]
+    on_load: Callable[[Any], list[Any]]
+    on_action: Callable[[str, Any], list[Any]]
+    on_save: Callable[[Any, str, str], list[Any]]
+    on_restart: Callable[[Any], list[Any]]
+    wire: Callable[[], None]
+
+
+@dataclass(frozen=True)
+class IntakeTab:
+    """The «Приём» tab: components, handlers, wiring."""
+
+    ids_box: Any
+    services_state: Any
+    shown: list[Any]
+    on_start: Callable[[Any, Any], list[Any]]
+    on_unfinished: Callable[[], list[Any]]
+    on_ids: Callable[[str], list[Any]]
+    on_stop: Callable[[], list[Any]]
+    on_tick: Callable[[int, str | None, bool], list[Any]]
+    wire: Callable[[], None]
+
+
+@dataclass
+class _Screen:
+    """What the tabs share: settings, the page view parts, the area texts and the tabs
+    built so far. The tabs refer to each other's components only through this object."""
+
+    settings: Settings
+    port: int
+    app: Any
+    page: _PageParts
+    titles: dict[str, str]
+    texts: dict[str, Any] = field(default_factory=dict)
+    left_tabs: Any = None
+    questions: QuestionsTab = field(init=False)
+    documents: DocumentsTab = field(init=False)
+    queue: QueueTab = field(init=False)
+    intake: IntakeTab = field(init=False)
+
+
+def _page_parts() -> _PageParts:
+    import gradio as gr
+
+    document = gr.Textbox(label="Документ", placeholder="D-0001", scale=1, render=False)
+    quote = gr.Textbox(
+        label="Цитата", placeholder="текст цитаты или #1234-1302", scale=3, render=False
+    )
+    # no `minimum`: an empty field comes as 0 and the handler reads it as no page
+    page_number = gr.Number(label="Страница", precision=0, scale=1, render=False)
+    return _PageParts(
+        document=document,
+        quote=quote,
+        page_number=page_number,
+        show_button=gr.Button("Показать", variant="primary", scale=1, render=False),
+        prev_button=gr.Button("◀", scale=0, render=False),
+        next_button=gr.Button("▶", scale=0, render=False),
+        part_button=gr.Button("Следующая часть", visible=False, render=False),
+        place_button=gr.Button("Следующее место", visible=False, render=False),
+        image=gr.Image(
             type="filepath", label="Страница договора", interactive=False,
             show_label=False, render=False,
+        ),
+        notes=gr.Markdown("", render=False),
+        area_state=gr.State(None, render=False),
+    )
+
+
+def _draw_page(result: PageArea) -> list[Any]:
+    """The outputs of the page view components for one `PageArea`."""
+    import gradio as gr
+
+    return [
+        result.image, result.notes, result.state, result.page,
+        gr.update(visible=result.next_part), gr.update(visible=result.next_place),
+    ]
+
+
+def _area(ui: _Screen, name: str) -> None:
+    import gradio as gr
+
+    gr.Markdown(f"### {ui.titles[name]}")
+    ui.texts[name] = gr.Markdown("")
+
+
+def _select_outputs(ui: _Screen) -> list[Any]:
+    """The outputs of choosing a document (list, details, page view)."""
+    d = ui.documents
+    return [
+        d.selected, d.review_text, d.list_rows, d.shown_rows, d.doc_list, *ui.page.link_outputs,
+        d.details_text, d.pages_box, d.pages_table,
+    ]
+
+
+def _list_update(
+    settings: Settings, text: str | None
+) -> tuple[tuple[docview.DocListRow, ...], tuple[docview.DocListRow, ...], list[list[str]]]:
+    rows = documents_load(settings)
+    shown = docview.filter_rows(rows, text)
+    return rows, shown, docview.table_cells(shown)
+
+
+def _list_update_safe(settings: Settings, text: str | None) -> tuple[Any, Any, Any]:
+    try:
+        return _list_update(settings, text)
+    except DocreaderError:  # the database went away: the areas already say so
+        return (), (), []
+
+
+def _open_link_button(ui: _Screen, link: questionview.Link) -> None:
+    """A button that opens the link's page in the page view."""
+    import gradio as gr
+
+    def on_open(state: Any, link: questionview.Link = link) -> list[Any]:
+        result = page_open_link(ui.settings, ui.port, link, state)
+        doc_text, quote_text = link_fields(link)
+        return [*_draw_page(result), doc_text, quote_text]
+
+    gr.Button(f"Открыть: {link.label}", size="sm").click(
+        on_open, inputs=[ui.page.area_state], outputs=ui.page.link_outputs
+    )
+
+
+def _open_document(
+    ui: _Screen, document_id: str, review: str, state: Any, lists: list[Any] | None = None
+) -> list[Any]:
+    """The outputs of selecting a document: the 12d selection (raises DocreaderError)."""
+    import gradio as gr
+
+    opened = document_open(ui.settings, ui.port, document_id, state)
+    details = opened.details
+    md = questionview.md_text
+    return [
+        (document_id, 0, ""), review,
+        *(lists if lists is not None else [gr.update() for _ in range(3)]),
+        *_draw_page(opened.page), document_id, "",
+        "\n\n".join([md("\n".join(details.lines)), f"Копия: {md(details.copy)}"]),
+        gr.update(label=f"Страницы ({len(details.pages)})"),
+        docview.page_cells(details.pages),
+    ]
+
+
+# --- the «Вопросы» tab -----------------------------------------------------------------------
+
+
+def _draw_answer(
+    ui: _Screen, entry: QuestionEntry, route_view: routeview.RouteLineView,
+    view: questionview.AnswerView | routeview.TableView,
+) -> None:
+    """One answer of the history with the button that runs the other route."""
+    import gradio as gr
+
+    q = ui.questions
+    _draw_answer_body(ui, entry, route_view, view)
+    other_label = (
+        "Выполнить по тексту" if entry.route.route == "table" else "Выполнить по таблице"
+    )
+    rerun_button = gr.Button(other_label, size="sm")
+
+    def on_rerun_busy() -> str:
+        return "Ответ формируется…"
+
+    def on_rerun(
+        entries: list[QuestionEntry], entry: QuestionEntry = entry
+    ) -> tuple[list[QuestionEntry], str, Any, Any]:
+        result = question_rerun(ui.settings, entry, entries)
+        on = gr.update(interactive=True)
+        return result.history, questionview.md_text(result.status), on, on
+
+    rerun_button.click(
+        on_rerun_busy, inputs=None, outputs=[q.ask_status], queue=False
+    ).then(
+        on_rerun, inputs=[q.history], outputs=[q.history, q.ask_status, *q.inputs_ui],
+        concurrency_limit=1, concurrency_id="model",
+    )
+
+
+def _draw_answer_body(
+    ui: _Screen, entry: QuestionEntry, route_view: routeview.RouteLineView,
+    view: questionview.AnswerView | routeview.TableView,
+) -> None:
+    import gradio as gr
+
+    md = questionview.md_text
+    gr.Markdown(f"**Вопрос:** {md(entry.question)}")
+    gr.Markdown(md(route_view.line))
+    for note in route_view.notes:
+        gr.Markdown(f"! {md(note)}")
+    for warning in route_view.warnings:
+        gr.Markdown(f"! {md(warning)}")
+    if isinstance(view, routeview.TableView):
+        _draw_table_answer(ui, view)
+        return
+    for mark in view.marks:
+        gr.Markdown(f"*{md(mark)}*")
+    gr.Markdown(f"**{md(view.head)}**")
+    for claim in view.confirmed:
+        gr.Markdown(
+            f"{claim.number}\\. {md(claim.text)}\n\n«{md(claim.quote)}»\n\n"
+            f"{md(claim.reference)}"
         )
-        notes = gr.Markdown("", render=False)
-        area_state = gr.State(None, render=False)
-        area_outputs = [image, notes, area_state, page_number, part_button, place_button]
-
-        def draw(result: PageArea) -> list[Any]:
-            return [
-                result.image, result.notes, result.state, result.page,
-                gr.update(visible=result.next_part), gr.update(visible=result.next_place),
-            ]
-
-        def draw_answer(
-            entry: QuestionEntry, route_view: routeview.RouteLineView,
-            view: questionview.AnswerView | routeview.TableView,
-        ) -> None:
-            draw_answer_body(entry, route_view, view)
-            other_label = (
-                "Выполнить по тексту" if entry.route.route == "table"
-                else "Выполнить по таблице"
+        if claim.link is not None:
+            _open_link_button(ui, claim.link)
+    if view.unconfirmed:
+        lines = ["⚠ **Не подтверждено**"]
+        lines += [f"- {md(u.text)} ({md(u.reason)})" for u in view.unconfirmed]
+        gr.Markdown("\n".join(lines))
+    if view.retry:
+        gr.Markdown(md(view.retry))
+    with gr.Accordion(f"Просмотрено ({len(view.shown)})", open=view.shown_open):
+        for passage in view.shown:
+            gr.Markdown(
+                f"{md(passage.marker)} {md(passage.clause_id)}, {md(passage.pages)}"
+                f" — {md(passage.label)} {md(passage.tail)}"
             )
-            rerun_button = gr.Button(other_label, size="sm")
+            if passage.link is not None:
+                _open_link_button(ui, passage.link)
+    with gr.Accordion("Получено", open=False):
+        gr.Markdown(md(view.provenance))
 
-            def on_rerun_busy() -> str:
-                return "Ответ формируется…"
 
-            def on_rerun(
-                entries: list[QuestionEntry], entry: QuestionEntry = entry
-            ) -> tuple[list[QuestionEntry], str, Any, Any]:
-                result = question_rerun(settings, entry, entries)
-                on = gr.update(interactive=True)
-                return result.history, questionview.md_text(result.status), on, on
+def _answer_table(ui: _Screen, cells: list[list[str]]) -> None:
+    """A list of a table answer: a click opens the contract or the value's page."""
+    import gradio as gr
 
-            rerun_button.click(
-                on_rerun_busy, inputs=None, outputs=[ask_status], queue=False
-            ).then(
-                on_rerun, inputs=[history], outputs=[history, ask_status, *ask_inputs_ui],
-                concurrency_limit=1, concurrency_id="model",
-            )
+    frame = gr.Dataframe(
+        value=cells, headers=list(routeview.COLUMNS), interactive=False, show_label=False,
+    )
 
-        def draw_answer_body(
-            entry: QuestionEntry, route_view: routeview.RouteLineView,
-            view: questionview.AnswerView | routeview.TableView,
-        ) -> None:
-            md = questionview.md_text
-            link_outputs = [*area_outputs, document, quote]
-
-            def open_button(link: questionview.Link) -> None:
-                def on_open(state: Any, link: questionview.Link = link) -> list[Any]:
-                    result = page_open_link(settings, port, link, state)
-                    doc_text, quote_text = link_fields(link)
-                    return [*draw(result), doc_text, quote_text]
-
-                gr.Button(f"Открыть: {link.label}", size="sm").click(
-                    on_open, inputs=[area_state], outputs=link_outputs
-                )
-
-            gr.Markdown(f"**Вопрос:** {md(entry.question)}")
-            gr.Markdown(md(route_view.line))
-            for note in route_view.notes:
-                gr.Markdown(f"! {md(note)}")
-            for warning in route_view.warnings:
-                gr.Markdown(f"! {md(warning)}")
-            if isinstance(view, routeview.TableView):
-                draw_table_answer(view)
-                return
-            for mark in view.marks:
-                gr.Markdown(f"*{md(mark)}*")
-            gr.Markdown(f"**{md(view.head)}**")
-            for claim in view.confirmed:
-                gr.Markdown(
-                    f"{claim.number}\\. {md(claim.text)}\n\n«{md(claim.quote)}»\n\n"
-                    f"{md(claim.reference)}"
-                )
-                if claim.link is not None:
-                    open_button(claim.link)
-            if view.unconfirmed:
-                lines = ["⚠ **Не подтверждено**"]
-                lines += [f"- {md(u.text)} ({md(u.reason)})" for u in view.unconfirmed]
-                gr.Markdown("\n".join(lines))
-            if view.retry:
-                gr.Markdown(md(view.retry))
-            with gr.Accordion(f"Просмотрено ({len(view.shown)})", open=view.shown_open):
-                for passage in view.shown:
-                    gr.Markdown(
-                        f"{md(passage.marker)} {md(passage.clause_id)}, {md(passage.pages)}"
-                        f" — {md(passage.label)} {md(passage.tail)}"
-                    )
-                    if passage.link is not None:
-                        open_button(passage.link)
-            with gr.Accordion("Получено", open=False):
-                gr.Markdown(md(view.provenance))
-
-        def answer_table(cells: list[list[str]]) -> None:
-            """A list of a table answer: a click opens the contract or the value's page."""
-            frame = gr.Dataframe(
-                value=cells, headers=list(routeview.COLUMNS),
-                interactive=False, show_label=False,
-            )
-
-            def on_cell(state: Any, event: gr.SelectData) -> list[Any]:
-                index = event.index
-                col = index[1] if isinstance(index, list | tuple) and len(index) > 1 else -1
-                column = routeview.COLUMNS[col] if 0 <= col < len(routeview.COLUMNS) else ""
-                keep = [gr.update() for _ in select_outputs]
-                try:
-                    got = answer_cell_open(settings, port, event.row_value, column, state)
-                    if got.kind == "document" and got.document_id is not None:
-                        review = ""
-                        for item in documents_load(settings):
-                            if item.document_id == got.document_id:
-                                review = questionview.md_text(docview.review_line(item))
-                        return [
-                            *open_document(got.document_id, review, state),
-                            gr.update(), gr.Tabs(selected="documents"),
-                        ]
-                    if got.kind == "page" and got.page is not None:
-                        keep[5:11] = draw(got.page)
-                        return [*keep, gr.update(), gr.update()]
-                    if got.kind == "removed":
-                        return [*keep, questionview.md_text(got.note), gr.update()]
-                except DocreaderError as exc:  # the contract went away meanwhile
-                    return [*keep, questionview.md_text(str(exc)), gr.update()]
+    def on_cell(state: Any, event: gr.SelectData) -> list[Any]:
+        index = event.index
+        col = index[1] if isinstance(index, list | tuple) and len(index) > 1 else -1
+        column = routeview.COLUMNS[col] if 0 <= col < len(routeview.COLUMNS) else ""
+        keep = [gr.update() for _ in _select_outputs(ui)]
+        try:
+            got = answer_cell_open(ui.settings, ui.port, event.row_value, column, state)
+            if got.kind == "document" and got.document_id is not None:
+                review = ""
+                for item in documents_load(ui.settings):
+                    if item.document_id == got.document_id:
+                        review = questionview.md_text(docview.review_line(item))
+                return [
+                    *_open_document(ui, got.document_id, review, state),
+                    gr.update(), gr.Tabs(selected="documents"),
+                ]
+            if got.kind == "page" and got.page is not None:
+                keep[5:11] = _draw_page(got.page)
                 return [*keep, gr.update(), gr.update()]
+            if got.kind == "removed":
+                return [*keep, questionview.md_text(got.note), gr.update()]
+        except DocreaderError as exc:  # the contract went away meanwhile
+            return [*keep, questionview.md_text(str(exc)), gr.update()]
+        return [*keep, gr.update(), gr.update()]
 
-            on_cell.__annotations__["event"] = gr.SelectData
-            frame.select(
-                on_cell, inputs=[area_state],
-                outputs=[*select_outputs, ask_status, left_tabs],
-            )
+    on_cell.__annotations__["event"] = gr.SelectData
+    frame.select(
+        on_cell, inputs=[ui.page.area_state],
+        outputs=[*_select_outputs(ui), ui.questions.ask_status, ui.left_tabs],
+    )
 
-        def draw_table_answer(view: routeview.TableView) -> None:
-            md = questionview.md_text
-            if view.stale:
-                gr.Markdown(f"*{md(view.stale)}*")
-            gr.Markdown(f"**{md(view.head)}**")
-            for text in (view.condition, view.matched, view.other, view.heading):
-                if text:
-                    gr.Markdown(md(text))
-            if view.rows:
-                cells = [list(row.cells()) for row in view.rows]
-                answer_table(cells[: view.shown])
-                if len(cells) > view.shown:
-                    with gr.Accordion(f"Все договоры ({len(cells)})", open=False):
-                        answer_table(cells)
-            for text in (view.excluded, view.reason, view.refused_note):
-                if text:
-                    gr.Markdown(md(text))
-            with gr.Accordion("Получено", open=False):
-                gr.Markdown(md(view.provenance))
 
-        def draw_decisions(row: docview.FieldRow) -> None:
-            buttons = decision_buttons(row)
-            if not buttons or row.shown is None:
+def _draw_table_answer(ui: _Screen, view: routeview.TableView) -> None:
+    import gradio as gr
+
+    md = questionview.md_text
+    if view.stale:
+        gr.Markdown(f"*{md(view.stale)}*")
+    gr.Markdown(f"**{md(view.head)}**")
+    for text in (view.condition, view.matched, view.other, view.heading):
+        if text:
+            gr.Markdown(md(text))
+    if view.rows:
+        cells = [list(row.cells()) for row in view.rows]
+        _answer_table(ui, cells[: view.shown])
+        if len(cells) > view.shown:
+            with gr.Accordion(f"Все договоры ({len(cells)})", open=False):
+                _answer_table(ui, cells)
+    for text in (view.excluded, view.reason, view.refused_note):
+        if text:
+            gr.Markdown(md(text))
+    with gr.Accordion("Получено", open=False):
+        gr.Markdown(md(view.provenance))
+
+
+def _questions_tab(ui: _Screen) -> QuestionsTab:
+    """The «Вопросы» tab (layout; the events are wired by `wire` after all tabs exist)."""
+    import gradio as gr
+
+    settings = ui.settings
+    with gr.Tab("Вопросы", id="questions"):
+        _area(ui, "questions")
+        question_box = gr.Textbox(label="Вопрос", lines=2)
+        question_doc = gr.Textbox(label="Договор", placeholder="D-0001")
+        route_radio = gr.Radio(list(_ROUTE_CHOICES), value="авто", label="Маршрут")
+        ask_button = gr.Button("Спросить", variant="primary")
+        ask_status = gr.Markdown("")
+        history = gr.State([])
+
+        @gr.render(inputs=[history])
+        def draw_history(entries: list[QuestionEntry]) -> None:
+            try:
+                views = question_views(settings, entries)
+            except DocreaderError as exc:
+                gr.Markdown(questionview.md_text(str(exc)))
                 return
-            row_shown = row.shown
-            error_text = gr.Markdown("")
-            with gr.Column(visible=False) as editor:
-                value_box = gr.Textbox(label="Значение, как в договоре")
-                clause_box = gr.Textbox(label="Пункт (необязательно)")
-                save_button = gr.Button("Сохранить", size="sm")
+            for entry, (route_view, view) in zip(entries, views, strict=True):
+                # one frame per answer: an answer without a list must not
+                # read as the head of the next one's (Mac check of 12f)
+                with gr.Column(variant="panel"):
+                    _draw_answer(ui, entry, route_view, view)
 
-            def decide_row(
-                action: str, sel: Any, text: str = "", clause: str = ""
-            ) -> list[Any]:
-                result = field_decide(settings, port, row_shown, action, text, clause)
-                if result.error:  # the table is unchanged: keep the typed text
-                    return [gr.update(), questionview.md_text(result.error)]
-                return [(sel[0], sel[1] + 1, result.message), ""]
+    def on_ask(
+        text: str, doc: str, choice: str, entries: list[QuestionEntry]
+    ) -> tuple[list[QuestionEntry], str, Any, Any, Any]:
+        # the answer or the reason, and the input on again in the same step (spec 2.2):
+        # a separate step after this one did not turn it on in the browser (quickstart
+        # Б3, 2026-12-01); a server still down gives its reason on the next question,
+        # only a page load without the services leaves the input off
+        result = question_ask(settings, text, doc, _ROUTE_CHOICES.get(choice, "auto"), entries)
+        on = gr.update(interactive=True)
+        # the choice goes back to «авто» only after an answer (refusal and errors keep it)
+        radio = gr.update(value="авто") if result.ok else gr.update()
+        return result.history, questionview.md_text(result.status), on, on, radio
 
-            def on_save(sel: Any, text: str, clause: str) -> list[Any]:
-                return decide_row("correct", sel, text, clause)
+    def on_busy() -> tuple[Any, Any, str]:
+        off = gr.update(interactive=False)
+        return off, off, "Ответ формируется…"
 
-            with gr.Row():
-                for action, button_label in buttons:
-                    button = gr.Button(button_label, size="sm")
-                    if action == "correct":
-                        button.click(
-                            lambda: gr.update(visible=True), inputs=None, outputs=[editor]
-                        )
-                    else:
-                        button.click(
-                            lambda sel, action=action: decide_row(action, sel),
-                            inputs=[selected], outputs=[selected, error_text],
-                        )
-            save_inputs = [selected, value_box, clause_box]
-            save_button.click(on_save, inputs=save_inputs, outputs=[selected, error_text])
-            value_box.submit(on_save, inputs=save_inputs, outputs=[selected, error_text])
-
-        def draw_table(table: docview.FieldsTable) -> None:
-            md = questionview.md_text
-            link_outputs = [*area_outputs, document, quote]
-            if table.header:
-                gr.Markdown(f"**{md(table.header)}**")
-            if table.statuses_note:
-                gr.Markdown(f"*{md(table.statuses_note)}*")
-            if table.message:
-                gr.Markdown(md(table.message))
-            for group in table.groups:
-                gr.Markdown(f"#### {md(group.title)}")
-                for row in group.rows:
-                    # one framed block per field: its buttons stand inside the frame, not
-                    # next to the name of the following field (12e, Mac check Б1)
-                    with gr.Column(variant="panel"):
-                        lines = [
-                            f"**{md(row.label)}**: {md(row.value)}", f"статус: {md(row.status)}"
-                        ]
-                        if row.reasons:
-                            lines.append(f"причины: {md(row.reasons)}")
-                        if row.decision:
-                            lines.append(md(row.decision))
-                        if row.quote:
-                            lines.append(f"цитата: «{md(row.quote)}»")
-                        if row.where:
-                            lines.append(f"где: {md(row.where)}")
-                        gr.Markdown("\n\n".join(lines))
-                        if row.link is not None:
-                            field_link = row.link
-
-                            def on_open(
-                                state: Any, link: questionview.Link = field_link
-                            ) -> list[Any]:
-                                result = page_open_link(settings, port, link, state)
-                                doc_text, quote_text = link_fields(link)
-                                return [*draw(result), doc_text, quote_text]
-
-                            gr.Button(f"Открыть: {field_link.label}", size="sm").click(
-                                on_open, inputs=[area_state], outputs=link_outputs
-                            )
-                        draw_decisions(row)
-
-        with gr.Row():
-            with gr.Column(scale=1):
-                with gr.Tabs() as left_tabs:
-                    with gr.Tab("Вопросы", id="questions"):
-                        area("questions")
-                        question_box = gr.Textbox(label="Вопрос", lines=2)
-                        question_doc = gr.Textbox(label="Договор", placeholder="D-0001")
-                        route_radio = gr.Radio(
-                            list(_ROUTE_CHOICES), value="авто", label="Маршрут"
-                        )
-                        ask_button = gr.Button("Спросить", variant="primary")
-                        ask_status = gr.Markdown("")
-                        history = gr.State([])
-
-                        @gr.render(inputs=[history])
-                        def draw_history(entries: list[QuestionEntry]) -> None:
-                            try:
-                                views = question_views(settings, entries)
-                            except DocreaderError as exc:
-                                gr.Markdown(questionview.md_text(str(exc)))
-                                return
-                            for entry, (route_view, view) in zip(entries, views, strict=True):
-                                # one frame per answer: an answer without a list must not
-                                # read as the head of the next one's (Mac check of 12f)
-                                with gr.Column(variant="panel"):
-                                    draw_answer(entry, route_view, view)
-
-                    with gr.Tab("Документы", id="documents"):
-                        area("documents")
-                        area("fields")
-                        refresh_button = gr.Button("Обновить", size="sm")
-                        filter_box = gr.Textbox(
-                            label="Отбор",
-                            placeholder="часть номера, имени файла, стороны или состояния",
-                        )
-                        doc_list = gr.Dataframe(
-                            headers=list(docview.LIST_HEADERS), interactive=False, label="Договоры"
-                        )
-                        list_rows = gr.State(())
-                        shown_rows = gr.State(())
-                        review_text = gr.Markdown("")
-                        with gr.Accordion("Сведения о документе", open=False):
-                            details_text = gr.Markdown("")
-                            with gr.Accordion("Страницы", open=False) as pages_box:
-                                pages_table = gr.Dataframe(
-                                    headers=list(docview.PAGE_HEADERS), interactive=False,
-                                    label="Страницы документа",
-                                )
-                        # (document id, redraw counter, note above the table) or None
-                        selected = gr.State(None)
-
-                        @gr.render(inputs=[selected])
-                        def draw_fields(chosen: tuple[str, int, str] | None) -> None:
-                            if chosen is None:
-                                return
-                            if chosen[2]:
-                                gr.Markdown(questionview.md_text(chosen[2]))
-                            try:
-                                opened = document_open(settings, port, chosen[0], None)
-                            except DocreaderError as exc:
-                                gr.Markdown(questionview.md_text(str(exc)))
-                                return
-                            draw_table(opened.fields)
-
-                    with gr.Tab("Очередь", id="queue"):
-                        area("queue")
-                        queue_refresh = gr.Button("Обновить", size="sm")
-                        queue_state = gr.State(None)
-                        queue_counter = gr.Markdown("")
-                        queue_note = gr.Markdown("")
-                        queue_card = gr.Markdown("")
-                        with gr.Row():
-                            confirm_button = gr.Button(
-                                "1 · верно", elem_id="review-confirm", visible=False
-                            )
-                            correct_button = gr.Button(
-                                "3 · другое значение", elem_id="review-correct", visible=False
-                            )
-                            absent_button = gr.Button(
-                                "4 · в договоре нет", elem_id="review-absent", visible=False
-                            )
-                            skip_button = gr.Button(
-                                "0 · пропустить", elem_id="review-skip", visible=False
-                            )
-                        with gr.Column(visible=False) as queue_editor:
-                            queue_value = gr.Textbox(label="Значение, как в договоре")
-                            queue_clause = gr.Textbox(label="Пункт (необязательно)")
-                            queue_save = gr.Button("Сохранить", size="sm")
-                        restart_button = gr.Button("Начать заново", visible=False)
-
-                    with gr.Tab("Приём", id="intake"):
-                        gr.Markdown("### Приём и обработка")
-                        intake_folder = gr.File(
-                            label="Папка", file_count="directory", type="filepath"
-                        )
-                        intake_files = gr.File(
-                            label="Файлы", file_count="multiple", file_types=[".pdf"],
-                            type="filepath",
-                        )
-                        with gr.Row():
-                            intake_button = gr.Button("Принять и обработать", variant="primary")
-                            unfinished_button = gr.Button("Обработать незаконченные")
-                            stop_button = gr.Button("Остановить", variant="stop")
-                        with gr.Row():
-                            ids_box = gr.Textbox(
-                                label="ID документов", placeholder="D-0002, D-0005", scale=3
-                            )
-                            ids_button = gr.Button("Дообработать", scale=1)
-                        intake_message = gr.Markdown("")
-                        intake_status = gr.Markdown("")
-                        intake_progress = gr.Textbox(
-                            label="Ход обработки", lines=8, interactive=False
-                        )
-                        intake_summary = gr.Textbox(label="Итог", lines=6, interactive=False)
-                        intake_rejected = gr.Textbox(
-                            label="Не приняты", lines=3, interactive=False
-                        )
-                        intake_version = gr.State(0)
-                        # the services check of the page load, for the timer (no probes)
-                        services_state = gr.State(False)
-                        intake_timer = gr.Timer(2.0)
-            with gr.Column(scale=1):
-                area("page")
-                with gr.Row():
-                    document.render()
-                    quote.render()
-                with gr.Row():
-                    page_number.render()
-                    show_button.render()
-                    prev_button.render()
-                    next_button.render()
-                with gr.Row():
-                    part_button.render()
-                    place_button.render()
-                image.render()
-                notes.render()
-                area_state.render()
-        names = list(texts)
-
-        def on_show(doc: str, text: str, number: float | None, state: Any) -> list[Any]:
-            return draw(page_show(settings, port, doc, text, number, state))
-
-        def on_next_part(state: Any) -> list[Any]:
-            return draw(page_next_part(settings, port, state))
-
-        def on_ask(
-            text: str, doc: str, choice: str, entries: list[QuestionEntry]
-        ) -> tuple[list[QuestionEntry], str, Any, Any, Any]:
-            # the answer or the reason, and the input on again in the same step (spec 2.2):
-            # a separate step after this one did not turn it on in the browser (quickstart
-            # Б3, 2026-12-01); a server still down gives its reason on the next question,
-            # only a page load without the services leaves the input off
-            result = question_ask(
-                settings, text, doc, _ROUTE_CHOICES.get(choice, "auto"), entries
-            )
-            on = gr.update(interactive=True)
-            # the choice goes back to «авто» only after an answer (refusal and errors keep it)
-            radio = gr.update(value="авто") if result.ok else gr.update()
-            return result.history, questionview.md_text(result.status), on, on, radio
-
-        ask_inputs = [question_box, question_doc, route_radio, history]
-        ask_inputs_ui = [question_box, ask_button]
-
-        def on_busy() -> tuple[Any, Any, str]:
-            off = gr.update(interactive=False)
-            return off, off, "Ответ формируется…"
-
+    def wire() -> None:
+        inputs_ui = [question_box, ask_button]
         for trigger in (ask_button.click, question_box.submit):
             trigger(
-                on_busy, inputs=None, outputs=[*ask_inputs_ui, ask_status], queue=False
+                on_busy, inputs=None, outputs=[*inputs_ui, ask_status], queue=False
             ).then(
-                on_ask, inputs=ask_inputs,
-                outputs=[history, ask_status, *ask_inputs_ui, route_radio],
+                on_ask, inputs=[question_box, question_doc, route_radio, history],
+                outputs=[history, ask_status, *inputs_ui, route_radio],
                 concurrency_limit=1, concurrency_id="model",
             )
 
-        show_inputs = [document, quote, page_number, area_state]
-        show_button.click(on_show, inputs=show_inputs, outputs=area_outputs)
-        for field in (document, quote):
-            field.submit(on_show, inputs=show_inputs, outputs=area_outputs)
+    tab = QuestionsTab(
+        question_box, question_doc, route_radio, ask_button, ask_status, history,
+        on_busy, on_ask, wire,
+    )
+    ui.questions = tab
+    return tab
 
-        def on_go(state: Any, number: float | None) -> list[Any]:
-            return draw(page_go(settings, port, state, number))
 
-        page_number.submit(on_go, inputs=[area_state, page_number], outputs=area_outputs)
-        part_button.click(on_next_part, inputs=[area_state], outputs=area_outputs)
+# --- the «Документы» tab ---------------------------------------------------------------------
 
-        def on_next_place(state: Any) -> list[Any]:
-            return draw(page_next_place(settings, port, state))
 
-        place_button.click(on_next_place, inputs=[area_state], outputs=area_outputs)
+def _draw_decisions(ui: _Screen, row: docview.FieldRow) -> None:
+    import gradio as gr
 
-        def on_prev(state: Any) -> list[Any]:
-            return draw(page_step(settings, port, state, -1))
+    buttons = decision_buttons(row)
+    if not buttons or row.shown is None:
+        return
+    row_shown = row.shown
+    selected = ui.documents.selected
+    error_text = gr.Markdown("")
+    with gr.Column(visible=False) as editor:
+        value_box = gr.Textbox(label="Значение, как в договоре")
+        clause_box = gr.Textbox(label="Пункт (необязательно)")
+        save_button = gr.Button("Сохранить", size="sm")
 
-        def on_next(state: Any) -> list[Any]:
-            return draw(page_step(settings, port, state, 1))
+    def decide_row(action: str, sel: Any, text: str = "", clause: str = "") -> list[Any]:
+        result = field_decide(ui.settings, ui.port, row_shown, action, text, clause)
+        if result.error:  # the table is unchanged: keep the typed text
+            return [gr.update(), questionview.md_text(result.error)]
+        return [(sel[0], sel[1] + 1, result.message), ""]
 
-        prev_button.click(on_prev, inputs=[area_state], outputs=area_outputs)
-        next_button.click(on_next, inputs=[area_state], outputs=area_outputs)
+    def on_save(sel: Any, text: str, clause: str) -> list[Any]:
+        return decide_row("correct", sel, text, clause)
 
-        def not_found_text(text: str | None) -> str:
-            shown = (text or "").strip()
-            return questionview.md_text(f"Ничего не найдено по «{shown}».")
+    with gr.Row():
+        for action, button_label in buttons:
+            button = gr.Button(button_label, size="sm")
+            if action == "correct":
+                button.click(lambda: gr.update(visible=True), inputs=None, outputs=[editor])
+            else:
+                button.click(
+                    lambda sel, action=action: decide_row(action, sel),
+                    inputs=[selected], outputs=[selected, error_text],
+                )
+    save_inputs = [selected, value_box, clause_box]
+    save_button.click(on_save, inputs=save_inputs, outputs=[selected, error_text])
+    value_box.submit(on_save, inputs=save_inputs, outputs=[selected, error_text])
 
-        def list_update(
-            text: str | None,
-        ) -> tuple[tuple[docview.DocListRow, ...], tuple[docview.DocListRow, ...], list[list[str]]]:
-            rows = documents_load(settings)
-            shown = docview.filter_rows(rows, text)
-            return rows, shown, docview.table_cells(shown)
 
-        def on_list_refresh(text: str | None) -> tuple[Any, Any, Any, str]:
+def _draw_field_row(ui: _Screen, row: docview.FieldRow) -> None:
+    """One framed block per field: its buttons stand inside the frame, not next to the name
+    of the following field (12e, Mac check Б1)."""
+    import gradio as gr
+
+    md = questionview.md_text
+    with gr.Column(variant="panel"):
+        lines = [f"**{md(row.label)}**: {md(row.value)}", f"статус: {md(row.status)}"]
+        if row.reasons:
+            lines.append(f"причины: {md(row.reasons)}")
+        if row.decision:
+            lines.append(md(row.decision))
+        if row.quote:
+            lines.append(f"цитата: «{md(row.quote)}»")
+        if row.where:
+            lines.append(f"где: {md(row.where)}")
+        gr.Markdown("\n\n".join(lines))
+        if row.link is not None:
+            _open_link_button(ui, row.link)
+        _draw_decisions(ui, row)
+
+
+def _draw_table(ui: _Screen, table: docview.FieldsTable) -> None:
+    import gradio as gr
+
+    md = questionview.md_text
+    if table.header:
+        gr.Markdown(f"**{md(table.header)}**")
+    if table.statuses_note:
+        gr.Markdown(f"*{md(table.statuses_note)}*")
+    if table.message:
+        gr.Markdown(md(table.message))
+    for group in table.groups:
+        gr.Markdown(f"#### {md(group.title)}")
+        for row in group.rows:
+            _draw_field_row(ui, row)
+
+
+def _documents_tab(ui: _Screen) -> DocumentsTab:
+    """The «Документы» tab (layout; the events are wired by `wire` after all tabs exist)."""
+    import gradio as gr
+
+    settings, port = ui.settings, ui.port
+    with gr.Tab("Документы", id="documents"):
+        _area(ui, "documents")
+        _area(ui, "fields")
+        refresh_button = gr.Button("Обновить", size="sm")
+        filter_box = gr.Textbox(
+            label="Отбор", placeholder="часть номера, имени файла, стороны или состояния",
+        )
+        doc_list = gr.Dataframe(
+            headers=list(docview.LIST_HEADERS), interactive=False, label="Договоры"
+        )
+        list_rows = gr.State(())
+        shown_rows = gr.State(())
+        review_text = gr.Markdown("")
+        with gr.Accordion("Сведения о документе", open=False):
+            details_text = gr.Markdown("")
+            with gr.Accordion("Страницы", open=False) as pages_box:
+                pages_table = gr.Dataframe(
+                    headers=list(docview.PAGE_HEADERS), interactive=False,
+                    label="Страницы документа",
+                )
+        # (document id, redraw counter, note above the table) or None
+        selected = gr.State(None)
+
+        @gr.render(inputs=[selected])
+        def draw_fields(chosen: tuple[str, int, str] | None) -> None:
+            if chosen is None:
+                return
+            if chosen[2]:
+                gr.Markdown(questionview.md_text(chosen[2]))
             try:
-                rows, shown, table = list_update(text)
+                opened = document_open(settings, port, chosen[0], None)
             except DocreaderError as exc:
-                return gr.update(), gr.update(), gr.update(), questionview.md_text(str(exc))
-            note = not_found_text(text) if rows and not shown else ""
-            return rows, shown, table, note
+                gr.Markdown(questionview.md_text(str(exc)))
+                return
+            _draw_table(ui, opened.fields)
 
-        def on_filter(
-            rows: tuple[docview.DocListRow, ...], text: str | None
-        ) -> tuple[Any, Any, str]:
-            shown = docview.filter_rows(rows, text)
-            note = not_found_text(text) if rows and not shown else ""
-            return shown, docview.table_cells(shown), note
+    def not_found_text(text: str | None) -> str:
+        shown = (text or "").strip()
+        return questionview.md_text(f"Ничего не найдено по «{shown}».")
 
-        def open_document(
-            document_id: str, review: str, state: Any, lists: list[Any] | None = None
-        ) -> list[Any]:
-            """The outputs of selecting a document: the 12d selection (raises DocreaderError)."""
-            opened = document_open(settings, port, document_id, state)
-            details = opened.details
-            md = questionview.md_text
+    def on_list_refresh(text: str | None) -> tuple[Any, Any, Any, str]:
+        try:
+            rows, shown, table = _list_update(settings, text)
+        except DocreaderError as exc:
+            return gr.update(), gr.update(), gr.update(), questionview.md_text(str(exc))
+        note = not_found_text(text) if rows and not shown else ""
+        return rows, shown, table, note
+
+    def on_filter(
+        rows: tuple[docview.DocListRow, ...], text: str | None
+    ) -> tuple[Any, Any, str]:
+        shown = docview.filter_rows(rows, text)
+        note = not_found_text(text) if rows and not shown else ""
+        return shown, docview.table_cells(shown), note
+
+    def on_select(
+        rows: tuple[docview.DocListRow, ...], text: str | None, event: gr.SelectData, state: Any
+    ) -> list[Any]:
+        # `rows` is the shown (filtered) tuple; the clicked row's own ID decides, the
+        # browser's table may be sorted or older than `rows` (12e, Mac check Б1)
+        select_outputs = _select_outputs(ui)
+        row = docview.pick_row(rows, event.index, event.row_value)
+        lists: list[Any] = [gr.update(), gr.update(), gr.update()]
+        if row is None:  # the kept rows are stale: re-read the list, then look again
+            try:
+                fresh, fresh_shown, table = _list_update(settings, text)
+            except DocreaderError as exc:
+                return [
+                    None, questionview.md_text(str(exc)),
+                    *(gr.update() for _ in select_outputs[2:]),
+                ]
+            row = docview.pick_row(fresh_shown, event.index, event.row_value)
+            if row is None:
+                return [
+                    None, "Список обновлён — выберите договор ещё раз.", fresh,
+                    fresh_shown, table, *(gr.update() for _ in select_outputs[5:]),
+                ]
+            lists = [fresh, fresh_shown, table]
+        try:
+            return _open_document(
+                ui, row.document_id, questionview.md_text(docview.review_line(row)), state, lists,
+            )
+        except DocreaderError as exc:  # the document was removed: re-read the list
+            try:
+                fresh, fresh_shown, table = _list_update(settings, text)
+            except DocreaderError:
+                fresh, fresh_shown, table = rows, rows, docview.table_cells(rows)
             return [
-                (document_id, 0, ""), review,
-                *(lists if lists is not None else [gr.update() for _ in range(3)]),
-                *draw(opened.page), document_id, "",
-                "\n\n".join([md("\n".join(details.lines)), f"Копия: {md(details.copy)}"]),
-                gr.update(label=f"Страницы ({len(details.pages)})"),
-                docview.page_cells(details.pages),
+                None, questionview.md_text(str(exc)), fresh, fresh_shown, table,
+                *(gr.update() for _ in select_outputs[5:]),
             ]
 
-        def on_select(
-            rows: tuple[docview.DocListRow, ...], text: str | None, event: gr.SelectData, state: Any
-        ) -> list[Any]:
-            # `rows` is the shown (filtered) tuple; the clicked row's own ID decides, the
-            # browser's table may be sorted or older than `rows` (12e, Mac check Б1)
-            row = docview.pick_row(rows, event.index, event.row_value)
-            lists: list[Any] = [gr.update(), gr.update(), gr.update()]
-            if row is None:  # the kept rows are stale: re-read the list, then look again
-                try:
-                    fresh, fresh_shown, table = list_update(text)
-                except DocreaderError as exc:
-                    return [
-                        None, questionview.md_text(str(exc)),
-                        *(gr.update() for _ in select_outputs[2:]),
-                    ]
-                row = docview.pick_row(fresh_shown, event.index, event.row_value)
-                if row is None:
-                    return [
-                        None, "Список обновлён — выберите договор ещё раз.", fresh,
-                        fresh_shown, table, *(gr.update() for _ in select_outputs[5:]),
-                    ]
-                lists = [fresh, fresh_shown, table]
-            try:
-                return open_document(
-                    row.document_id, questionview.md_text(docview.review_line(row)),
-                    state, lists,
-                )
-            except DocreaderError as exc:  # the document was removed: re-read the list
-                try:
-                    fresh, fresh_shown, table = list_update(text)
-                except DocreaderError:
-                    fresh, fresh_shown, table = rows, rows, docview.table_cells(rows)
-                return [
-                    None, questionview.md_text(str(exc)), fresh, fresh_shown, table,
-                    *(gr.update() for _ in select_outputs[5:]),
-                ]
+    # `from __future__ import annotations` leaves the hint a string Gradio cannot resolve
+    on_select.__annotations__["event"] = gr.SelectData
 
-        # `from __future__ import annotations` leaves the hint a string Gradio cannot resolve
-        on_select.__annotations__["event"] = gr.SelectData
-        select_outputs = [
-            selected, review_text, list_rows, shown_rows, doc_list, *area_outputs, document, quote,
-            details_text, pages_box, pages_table,
-        ]
+    def on_page_row(chosen: Any, event: gr.SelectData, state: Any) -> list[Any]:
+        # the document chosen in the list, not the page view's own «Документ» field:
+        # the analyst may have typed another document there
+        if not chosen:
+            return [*_draw_page(_kept(state, "Выберите договор в списке.")), gr.update(),
+                    gr.update()]
+        doc = chosen[0]
+        row = event.row_value
+        result = page_open_number(settings, port, doc, int(row[0]), state)
+        return [*_draw_page(result), doc, ""]
+
+    on_page_row.__annotations__["event"] = gr.SelectData
+
+    def on_ids_prefill(chosen: tuple[str, int, str] | None) -> str:
+        return ids_for_document(chosen[0] if chosen else None)
+
+    def wire() -> None:
+        page = ui.page
         filter_box.change(
             on_filter, inputs=[list_rows, filter_box],
             outputs=[shown_rows, doc_list, review_text],
@@ -1645,198 +1746,363 @@ def run(settings: Settings, port: int, open_browser: bool) -> None:
             on_filter, inputs=[list_rows, filter_box],
             outputs=[shown_rows, doc_list, review_text],
         )
-
-        def on_page_row(chosen: Any, event: gr.SelectData, state: Any) -> list[Any]:
-            # the document chosen in the list, not the page view's own «Документ» field:
-            # the analyst may have typed another document there
-            if not chosen:
-                return [*draw(_kept(state, "Выберите договор в списке.")), gr.update(),
-                        gr.update()]
-            doc = chosen[0]
-            row = event.row_value
-            result = page_open_number(settings, port, doc, int(row[0]), state)
-            return [*draw(result), doc, ""]
-
-        on_page_row.__annotations__["event"] = gr.SelectData
         pages_table.select(
-            on_page_row, inputs=[selected, area_state],
-            outputs=[*area_outputs, document, quote],
+            on_page_row, inputs=[selected, page.area_state], outputs=page.link_outputs,
         )
         refresh_button.click(
             on_list_refresh, inputs=[filter_box],
             outputs=[list_rows, shown_rows, doc_list, review_text],
         )
+        doc_list.select(
+            on_select, inputs=[shown_rows, filter_box, page.area_state],
+            outputs=_select_outputs(ui),
+        ).then(on_ids_prefill, inputs=[selected], outputs=[ui.intake.ids_box])
 
-        def refresh(text: str | None) -> list[Any]:
-            page, services_ok = page_state(settings)
-            on = gr.update(interactive=services_ok and not processing(settings))
-            rows, shown, table = list_update_safe(text)
-            return [*(page[n] for n in names), on, on, rows, shown, table, services_ok]
+    tab = DocumentsTab(
+        refresh_button, filter_box, doc_list, list_rows, shown_rows, review_text, details_text,
+        pages_box, pages_table, selected, on_filter, on_list_refresh, on_select, on_page_row,
+        wire,
+    )
+    ui.documents = tab
+    return tab
 
-        def list_update_safe(text: str | None) -> tuple[Any, Any, Any]:
-            try:
-                return list_update(text)
-            except DocreaderError:  # the database went away: the areas already say so
-                return (), (), []
 
-        queue_outputs = [
-            queue_state, queue_counter, queue_note, queue_card, confirm_button, correct_button,
-            absent_button, skip_button, restart_button, queue_editor, queue_value, queue_clause,
-            *area_outputs, document, quote,
-        ]
+# --- the «Очередь» tab -----------------------------------------------------------------------
 
-        def draw_queue(view: QueueView, keep_input: bool) -> list[Any]:
-            md = questionview.md_text
-            counter = f"Осталось: {view.remaining}"
-            if view.skipped:
-                counter += f", пропущено в этом сеансе: {view.skipped}"
-            note = f"⚠ {md(view.error)}" if view.error else md(view.message)
-            lines: list[str] = []
-            if view.head:
-                lines.append(f"**{md(view.head)}**")
-                lines.append(f"статус: {md(view.status)}")
-                if view.reasons:
-                    lines.append(f"причины: {md(view.reasons)}")
-                lines.append(md(view.value))
-                if view.quote:
-                    lines.append(f"цитата: «{md(view.quote)}»")
-                if view.warning:
-                    lines.append(md(view.warning))
-            keep = gr.update()
-            if view.page is not None and view.state.current is not None:
-                link_doc = view.state.current.split("/", 1)[0]
-                quote_range = view.page.state.request.quote if view.page.state else None
-                quote_text = (
-                    f"#{quote_range.start}-{quote_range.end}" if quote_range else ""
-                )
-                page_updates = [*draw(view.page), link_doc, quote_text]
-            else:
-                page_updates = [keep] * (len(area_outputs) + 2)
-            editor_open = keep_input and bool(view.error)
-            return [
-                view.state, counter, note, "\n\n".join(lines),
-                gr.update(visible="confirm" in view.actions),
-                gr.update(visible="correct" in view.actions),
-                gr.update(visible="absent" in view.actions),
-                gr.update(visible="skip" in view.actions),
-                gr.update(visible=view.restart),
-                gr.update(visible=editor_open),
-                keep if editor_open else "", keep if editor_open else "",
-                *page_updates,
-            ]
 
-        def on_queue_load(state: Any) -> list[Any]:
-            return draw_queue(queue_view(settings, port, state), False)
+def _queue_counter(view: QueueView) -> str:
+    counter = f"Осталось: {view.remaining}"
+    if view.skipped:
+        counter += f", пропущено в этом сеансе: {view.skipped}"
+    return counter
 
-        def on_queue_action(action: str, state: Any) -> list[Any]:
-            if state is None:
-                return on_queue_load(state)
-            return draw_queue(queue_decide(settings, port, state, action, "", ""), False)
 
-        def on_queue_save(state: Any, text: str, clause: str) -> list[Any]:
-            if state is None:
-                return on_queue_load(state)
-            result = queue_decide(settings, port, state, "correct", text, clause)
-            return draw_queue(result, True)
+def _queue_card(view: QueueView) -> str:
+    md = questionview.md_text
+    lines: list[str] = []
+    if view.head:
+        lines.append(f"**{md(view.head)}**")
+        lines.append(f"статус: {md(view.status)}")
+        if view.reasons:
+            lines.append(f"причины: {md(view.reasons)}")
+        lines.append(md(view.value))
+        if view.quote:
+            lines.append(f"цитата: «{md(view.quote)}»")
+        if view.warning:
+            lines.append(md(view.warning))
+    return "\n\n".join(lines)
 
-        def on_queue_restart(state: Any) -> list[Any]:
-            return draw_queue(queue_restart(settings, port, state), False)
 
+def _draw_queue(ui: _Screen, view: QueueView, keep_input: bool) -> list[Any]:
+    import gradio as gr
+
+    md = questionview.md_text
+    note = f"⚠ {md(view.error)}" if view.error else md(view.message)
+    keep = gr.update()
+    if view.page is not None and view.state.current is not None:
+        link_doc = view.state.current.split("/", 1)[0]
+        quote_range = view.page.state.request.quote if view.page.state else None
+        quote_text = f"#{quote_range.start}-{quote_range.end}" if quote_range else ""
+        page_updates = [*_draw_page(view.page), link_doc, quote_text]
+    else:
+        page_updates = [keep] * (len(ui.page.outputs) + 2)
+    editor_open = keep_input and bool(view.error)
+    return [
+        view.state, _queue_counter(view), note, _queue_card(view),
+        gr.update(visible="confirm" in view.actions),
+        gr.update(visible="correct" in view.actions),
+        gr.update(visible="absent" in view.actions),
+        gr.update(visible="skip" in view.actions),
+        gr.update(visible=view.restart),
+        gr.update(visible=editor_open),
+        keep if editor_open else "", keep if editor_open else "",
+        *page_updates,
+    ]
+
+
+def _queue_tab(ui: _Screen) -> QueueTab:
+    """The «Очередь» tab (layout; the events are wired by `wire` after all tabs exist)."""
+    import gradio as gr
+
+    settings, port = ui.settings, ui.port
+    with gr.Tab("Очередь", id="queue"):
+        _area(ui, "queue")
+        queue_refresh = gr.Button("Обновить", size="sm")
+        queue_state = gr.State(None)
+        queue_counter = gr.Markdown("")
+        queue_note = gr.Markdown("")
+        queue_card = gr.Markdown("")
+        with gr.Row():
+            confirm_button = gr.Button("1 · верно", elem_id="review-confirm", visible=False)
+            correct_button = gr.Button(
+                "3 · другое значение", elem_id="review-correct", visible=False
+            )
+            absent_button = gr.Button("4 · в договоре нет", elem_id="review-absent", visible=False)
+            skip_button = gr.Button("0 · пропустить", elem_id="review-skip", visible=False)
+        with gr.Column(visible=False) as queue_editor:
+            queue_value = gr.Textbox(label="Значение, как в договоре")
+            queue_clause = gr.Textbox(label="Пункт (необязательно)")
+            queue_save = gr.Button("Сохранить", size="sm")
+        restart_button = gr.Button("Начать заново", visible=False)
+
+    queue_outputs = [
+        queue_state, queue_counter, queue_note, queue_card, confirm_button, correct_button,
+        absent_button, skip_button, restart_button, queue_editor, queue_value, queue_clause,
+        *ui.page.link_outputs,
+    ]
+
+    def on_load(state: Any) -> list[Any]:
+        return _draw_queue(ui, queue_view(settings, port, state), False)
+
+    def on_action(action: str, state: Any) -> list[Any]:
+        if state is None:
+            return on_load(state)
+        return _draw_queue(ui, queue_decide(settings, port, state, action, "", ""), False)
+
+    def on_save(state: Any, text: str, clause: str) -> list[Any]:
+        if state is None:
+            return on_load(state)
+        result = queue_decide(settings, port, state, "correct", text, clause)
+        return _draw_queue(ui, result, True)
+
+    def on_restart(state: Any) -> list[Any]:
+        return _draw_queue(ui, queue_restart(settings, port, state), False)
+
+    def wire() -> None:
         for button, action in (
             (confirm_button, "confirm"), (absent_button, "absent"), (skip_button, "skip"),
         ):
             button.click(
-                lambda state, action=action: on_queue_action(action, state),
+                lambda state, action=action: on_action(action, state),
                 inputs=[queue_state], outputs=queue_outputs,
             )
-        correct_button.click(
-            lambda: gr.update(visible=True), inputs=None, outputs=[queue_editor]
-        )
+        correct_button.click(lambda: gr.update(visible=True), inputs=None, outputs=[queue_editor])
         queue_inputs = [queue_state, queue_value, queue_clause]
-        queue_save.click(on_queue_save, inputs=queue_inputs, outputs=queue_outputs)
-        queue_value.submit(on_queue_save, inputs=queue_inputs, outputs=queue_outputs)
-        queue_clause.submit(on_queue_save, inputs=queue_inputs, outputs=queue_outputs)
-        restart_button.click(on_queue_restart, inputs=[queue_state], outputs=queue_outputs)
-        queue_refresh.click(on_queue_load, inputs=[queue_state], outputs=queue_outputs)
-        app.load(on_queue_load, inputs=[queue_state], outputs=queue_outputs)
+        queue_save.click(on_save, inputs=queue_inputs, outputs=queue_outputs)
+        queue_value.submit(on_save, inputs=queue_inputs, outputs=queue_outputs)
+        queue_clause.submit(on_save, inputs=queue_inputs, outputs=queue_outputs)
+        restart_button.click(on_restart, inputs=[queue_state], outputs=queue_outputs)
+        queue_refresh.click(on_load, inputs=[queue_state], outputs=queue_outputs)
+        ui.app.load(on_load, inputs=[queue_state], outputs=queue_outputs)
 
-        def intake_outputs(view: processview.JobView, message: str = "") -> list[Any]:
-            return [
-                questionview.md_text(message) if message else "",
-                questionview.md_text(view.status),
-                "\n".join(view.progress), view.summary, "\n".join(view.rejected),
-            ]
+    tab = QueueTab(queue_state, queue_outputs, on_load, on_action, on_save, on_restart, wire)
+    ui.queue = tab
+    return tab
 
-        intake_shown = [
-            intake_message, intake_status, intake_progress, intake_summary, intake_rejected
+
+# --- the «Приём» tab -------------------------------------------------------------------------
+
+
+def _intake_outputs(view: processview.JobView, message: str = "") -> list[Any]:
+    return [
+        questionview.md_text(message) if message else "",
+        questionview.md_text(view.status),
+        "\n".join(view.progress), view.summary, "\n".join(view.rejected),
+    ]
+
+
+def _intake_tab(ui: _Screen) -> IntakeTab:
+    """The «Приём» tab (layout; the events are wired by `wire` after all tabs exist)."""
+    import gradio as gr
+
+    settings = ui.settings
+    with gr.Tab("Приём", id="intake"):
+        gr.Markdown("### Приём и обработка")
+        intake_folder = gr.File(label="Папка", file_count="directory", type="filepath")
+        intake_files = gr.File(
+            label="Файлы", file_count="multiple", file_types=[".pdf"], type="filepath",
+        )
+        with gr.Row():
+            intake_button = gr.Button("Принять и обработать", variant="primary")
+            unfinished_button = gr.Button("Обработать незаконченные")
+            stop_button = gr.Button("Остановить", variant="stop")
+        with gr.Row():
+            ids_box = gr.Textbox(label="ID документов", placeholder="D-0002, D-0005", scale=3)
+            ids_button = gr.Button("Дообработать", scale=1)
+        intake_message = gr.Markdown("")
+        intake_status = gr.Markdown("")
+        intake_progress = gr.Textbox(label="Ход обработки", lines=8, interactive=False)
+        intake_summary = gr.Textbox(label="Итог", lines=6, interactive=False)
+        intake_rejected = gr.Textbox(label="Не приняты", lines=3, interactive=False)
+        intake_version = gr.State(0)
+        # the services check of the page load, for the timer (no probes)
+        services_state = gr.State(False)
+        intake_timer = gr.Timer(2.0)
+    intake_shown = [
+        intake_message, intake_status, intake_progress, intake_summary, intake_rejected
+    ]
+
+    def on_start(folder_files: Any, files: Any) -> list[Any]:
+        step = intake_start(settings, folder_files, files)
+        cleared = step.message == ""
+        return [
+            *_intake_outputs(step.view, step.message),
+            None if cleared else gr.update(), None if cleared else gr.update(),
         ]
 
-        def on_intake_start(folder_files: Any, files: Any) -> list[Any]:
-            step = intake_start(settings, folder_files, files)
-            cleared = step.message == ""
-            return [
-                *intake_outputs(step.view, step.message),
-                None if cleared else gr.update(), None if cleared else gr.update(),
-            ]
+    def on_unfinished() -> list[Any]:
+        step = intake_unfinished(settings)
+        return [*_intake_outputs(step.view, step.message), gr.update(), gr.update()]
 
-        def on_intake_unfinished() -> list[Any]:
-            step = intake_unfinished(settings)
-            return [*intake_outputs(step.view, step.message), gr.update(), gr.update()]
+    def on_stop() -> list[Any]:
+        return _intake_outputs(intake_stop(settings).view)
 
-        def on_intake_stop() -> list[Any]:
-            return intake_outputs(intake_stop(settings).view)
+    def on_ids(text: str) -> list[Any]:
+        step = intake_ids(settings, text)
+        return [*_intake_outputs(step.view, step.message), gr.update(), gr.update()]
 
-        def on_intake_tick(version: int, text: str | None, services_ok: bool) -> list[Any]:
-            tick = intake_tick(settings, version)
-            rows: list[Any] = [gr.update(), gr.update(), gr.update()]
-            if tick.refresh:
-                rows = list(list_update_safe(text))
-            active = tick_questions(tick, services_ok)
-            ask: Any = gr.update() if active is None else gr.update(interactive=active)
-            # a refusal stays until the processing changes (a stage ends, it stops or ends):
-            # then it no longer says what the page shows
-            message: Any = "" if tick.refresh else gr.update()
-            return [message, *intake_outputs(tick.view)[1:], tick.version, *rows, ask, ask]
+    def on_tick(version: int, text: str | None, services_ok: bool) -> list[Any]:
+        tick = intake_tick(settings, version)
+        rows: list[Any] = [gr.update(), gr.update(), gr.update()]
+        if tick.refresh:
+            rows = list(_list_update_safe(settings, text))
+        active = tick_questions(tick, services_ok)
+        ask: Any = gr.update() if active is None else gr.update(interactive=active)
+        # a refusal stays until the processing changes (a stage ends, it stops or ends):
+        # then it no longer says what the page shows
+        message: Any = "" if tick.refresh else gr.update()
+        return [message, *_intake_outputs(tick.view)[1:], tick.version, *rows, ask, ask]
 
+    def wire() -> None:
+        d, q = ui.documents, ui.questions
         intake_clear = [intake_folder, intake_files]
         intake_button.click(
-            on_intake_start, inputs=intake_clear, outputs=[*intake_shown, *intake_clear]
+            on_start, inputs=intake_clear, outputs=[*intake_shown, *intake_clear]
         )
         unfinished_button.click(
-            on_intake_unfinished, inputs=None, outputs=[*intake_shown, *intake_clear]
+            on_unfinished, inputs=None, outputs=[*intake_shown, *intake_clear]
         )
-        def on_intake_ids(text: str) -> list[Any]:
-            step = intake_ids(settings, text)
-            return [*intake_outputs(step.view, step.message), gr.update(), gr.update()]
-
-        ids_button.click(
-            on_intake_ids, inputs=[ids_box], outputs=[*intake_shown, *intake_clear]
-        )
-
-        def on_ids_prefill(chosen: tuple[str, int, str] | None) -> str:
-            return ids_for_document(chosen[0] if chosen else None)
-
-        doc_list.select(
-            on_select, inputs=[shown_rows, filter_box, area_state], outputs=select_outputs
-        ).then(on_ids_prefill, inputs=[selected], outputs=[ids_box])
-        stop_button.click(on_intake_stop, inputs=None, outputs=intake_shown)
+        ids_button.click(on_ids, inputs=[ids_box], outputs=[*intake_shown, *intake_clear])
+        stop_button.click(on_stop, inputs=None, outputs=intake_shown)
         intake_timer.tick(
-            on_intake_tick, inputs=[intake_version, filter_box, services_state],
+            on_tick, inputs=[intake_version, d.filter_box, services_state],
             outputs=[
-                *intake_shown, intake_version, list_rows, shown_rows, doc_list,
-                *ask_inputs_ui,
+                *intake_shown, intake_version, d.list_rows, d.shown_rows, d.doc_list,
+                *q.inputs_ui,
             ],
             # cheap and read-only: the ticks of several tabs must not queue behind each other
             concurrency_limit=None, show_progress="hidden",
         )
+    tab = IntakeTab(
+        ids_box, services_state, intake_shown, on_start, on_unfinished, on_ids, on_stop, on_tick,
+        wire,
+    )
+    ui.intake = tab
+    return tab
 
-        app.load(
-            refresh, inputs=[filter_box],
-            outputs=[
-                *(texts[n] for n in names), *ask_inputs_ui, list_rows, shown_rows, doc_list,
-                services_state,
-            ],
+
+def _wire_load(ui: _Screen) -> None:
+    """The page-load event: the areas' texts, the services, the list."""
+    import gradio as gr
+
+    names = list(ui.texts)
+    d, q = ui.documents, ui.questions
+
+    def refresh(text: str | None) -> list[Any]:
+        page, services_ok = page_state(ui.settings)
+        on = gr.update(interactive=services_ok and not processing(ui.settings))
+        rows, shown, table = _list_update_safe(ui.settings, text)
+        return [*(page[n] for n in names), on, on, rows, shown, table, services_ok]
+
+    ui.app.load(
+        refresh, inputs=[d.filter_box],
+        outputs=[
+            *(ui.texts[n] for n in names), *q.inputs_ui, d.list_rows, d.shown_rows, d.doc_list,
+            ui.intake.services_state,
+        ],
+    )
+
+
+# --- the page view column --------------------------------------------------------------------
+
+
+def _page_column(ui: _Screen) -> Callable[[], None]:
+    """The right column: the page view; returns the wiring of its events."""
+    import gradio as gr
+
+    page, settings, port = ui.page, ui.settings, ui.port
+    _area(ui, "page")
+    with gr.Row():
+        page.document.render()
+        page.quote.render()
+    with gr.Row():
+        page.page_number.render()
+        page.show_button.render()
+        page.prev_button.render()
+        page.next_button.render()
+    with gr.Row():
+        page.part_button.render()
+        page.place_button.render()
+    page.image.render()
+    page.notes.render()
+    page.area_state.render()
+
+    def on_show(doc: str, text: str, number: float | None, state: Any) -> list[Any]:
+        return _draw_page(page_show(settings, port, doc, text, number, state))
+
+    def on_next_part(state: Any) -> list[Any]:
+        return _draw_page(page_next_part(settings, port, state))
+
+    def on_go(state: Any, number: float | None) -> list[Any]:
+        return _draw_page(page_go(settings, port, state, number))
+
+    def on_next_place(state: Any) -> list[Any]:
+        return _draw_page(page_next_place(settings, port, state))
+
+    def on_prev(state: Any) -> list[Any]:
+        return _draw_page(page_step(settings, port, state, -1))
+
+    def on_next(state: Any) -> list[Any]:
+        return _draw_page(page_step(settings, port, state, 1))
+
+    def wire() -> None:
+        show_inputs = [page.document, page.quote, page.page_number, page.area_state]
+        page.show_button.click(on_show, inputs=show_inputs, outputs=page.outputs)
+        for field_ in (page.document, page.quote):
+            field_.submit(on_show, inputs=show_inputs, outputs=page.outputs)
+        page.page_number.submit(
+            on_go, inputs=[page.area_state, page.page_number], outputs=page.outputs
         )
+        page.part_button.click(on_next_part, inputs=[page.area_state], outputs=page.outputs)
+        page.place_button.click(on_next_place, inputs=[page.area_state], outputs=page.outputs)
+        page.prev_button.click(on_prev, inputs=[page.area_state], outputs=page.outputs)
+        page.next_button.click(on_next, inputs=[page.area_state], outputs=page.outputs)
+
+    return wire
+
+
+def _build_page(ui: _Screen) -> list[Callable[[], None]]:
+    """The layout of the whole page, in the order of the screen; returns the wirings."""
+    import gradio as gr
+
+    wirings: list[Callable[[], None]] = []
+    with gr.Row():
+        with gr.Column(scale=1):
+            with gr.Tabs() as ui.left_tabs:
+                wirings.append(_questions_tab(ui).wire)
+                wirings.append(_documents_tab(ui).wire)
+                wirings.append(_queue_tab(ui).wire)
+                wirings.append(_intake_tab(ui).wire)
+        with gr.Column(scale=1):
+            wirings.insert(1, _page_column(ui))  # wired after the questions, as before
+    wirings.append(lambda: _wire_load(ui))
+    return wirings
+
+
+def run(settings: Settings, port: int, open_browser: bool) -> None:
+    """Serve the screen on this machine until Ctrl+C (contracts/cli.md)."""
+    prepare_environment(settings, port)
+    clear_temp_dir(settings, port)
+    import gradio as gr  # after prepare_environment (research R-2)
+
+    titles = {a.area: a.title for a in screenview.build_screen_view(0, []).areas}
+    app = gr.Blocks(title="docreader", analytics_enabled=False)
+    # Gradio sets this to "True" when analytics are off; restore the pinned value (R-2)
+    os.environ["HF_HUB_DISABLE_TELEMETRY"] = _SAFE_ENV["HF_HUB_DISABLE_TELEMETRY"]
+    with app:
+        ui = _Screen(settings, port, app, _page_parts(), titles)
+        for wire in _build_page(ui):
+            wire()
 
     launch_local(app, port, theme=_theme(gr))
     url = f"http://{HOST}:{port}"

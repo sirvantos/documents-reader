@@ -90,9 +90,9 @@ def test_unknown_key_rejected(data_dir: Path) -> None:
 @pytest.mark.parametrize(
     "url",
     [
-        "http://10.0.0.5:8081/v1",
-        "https://api.example.com/v1",
-        "http://user@127.0.0.1:8081/v1",
+        "http://10.0.0.5:8081/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
+        "https://api.example.com/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
+        "http://user@127.0.0.1:8081/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
         "ftp://127.0.0.1/v1",
         "127.0.0.1:8081",
     ],

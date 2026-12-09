@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+from _common import read_env
 
 from docreader.config import load_settings
 from docreader.db import connect
@@ -48,18 +49,6 @@ CONVERT_KIND = "значение не приводится к виду"
 OTHER_KIND = "другое"
 _KIND_BY_FIELD = {f.name: f.kind for f in PROTOTYPE_FIELDS}
 _LABEL_BY_FIELD = {f.name: f.label for f in PROTOTYPE_FIELDS}
-
-
-def read_env(path: Path) -> dict[str, str]:
-    """KEY=VALUE lines of an env file (comments and blank lines skipped)."""
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip().removeprefix("export ").strip()] = value.strip().strip("'\"")
-    return values
 
 
 def reason_kind(reason: str) -> str:

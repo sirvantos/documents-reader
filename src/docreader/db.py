@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import psycopg
+from psycopg.conninfo import make_conninfo
 
 from docreader.config import Settings
 from docreader.errors import EnvironmentProblem
@@ -27,12 +28,17 @@ def fetch_row(cur: psycopg.Cursor) -> tuple:
     return row
 
 
-def connect(settings: Settings) -> psycopg.Connection:
+def connect(settings: Settings, *, lock_timeout_ms: int | None = None) -> psycopg.Connection:
+    """A connection to the project database; `lock_timeout_ms` bounds every lock wait of its
+    session (the screen, F-048: a wait that runs out raises `LockNotAvailable`)."""
+    conninfo = settings.database_url
+    if lock_timeout_ms is not None:
+        conninfo = make_conninfo(conninfo, options=f"-c lock_timeout={lock_timeout_ms}")
     try:
         # Autocommit: every atomic write is an explicit `with conn.transaction()`
         # (tech-context «Правила кода»). Without it, a transaction() block after any
         # SELECT is only a savepoint and its writes are lost when the connection closes.
-        return psycopg.connect(settings.database_url, connect_timeout=10, autocommit=True)
+        return psycopg.connect(conninfo, connect_timeout=10, autocommit=True)
     except psycopg.OperationalError as exc:
         detail = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
         raise EnvironmentProblem(
@@ -58,9 +64,21 @@ def pending_migrations(conn: psycopg.Connection) -> list[str]:
     return [version for version, _ in available_migrations() if version not in applied]
 
 
+# Two `migrate` at once are ordered by this transaction-level advisory lock (F-047); each
+# migration's transaction takes it first and checks again under it whether the version is
+# applied, so the second command skips what the first one applied meanwhile.
+MIGRATION_LOCK_KEY = 0x646F_6372_6D69_6772  # "docrmigr"
+
+
+def _take_migration_lock(conn: psycopg.Connection) -> None:
+    conn.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
+
+
 def apply_migrations(conn: psycopg.Connection) -> list[str]:
     """Apply unapplied migrations, each in its own transaction; return their versions."""
-    conn.execute(_CREATE_SCHEMA_MIGRATIONS)
+    with conn.transaction():
+        _take_migration_lock(conn)
+        conn.execute(_CREATE_SCHEMA_MIGRATIONS)
     applied = _applied_versions(conn)
 
     done: list[str] = []
@@ -70,6 +88,9 @@ def apply_migrations(conn: psycopg.Connection) -> list[str]:
         sql = path.read_text(encoding="utf-8")
         try:
             with conn.transaction():
+                _take_migration_lock(conn)
+                if version in _applied_versions(conn):  # applied by another migrate meanwhile
+                    continue
                 conn.execute(sql)
                 conn.execute("INSERT INTO schema_migrations (version) VALUES (%s)", (version,))
         except (

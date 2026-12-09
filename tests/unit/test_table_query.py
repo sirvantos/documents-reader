@@ -28,7 +28,7 @@ from docreader.checks import CellState
 from docreader.table_prompt import TableReply
 
 TODAY = date(2026, 11, 28)
-SECRET = "Секрет-Вымысел-7781"
+SECRET = "Секрет-Вымысел-7781"  # noqa: S105 — not a password: marker text that must stay out of the output
 
 
 def r(**over) -> TableReply:

@@ -9,57 +9,39 @@ import csv
 import io
 import itertools
 import json
-import re
-from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import PurePath
 from typing import TYPE_CHECKING
 
+from docreader import numwords, pipeline
 from docreader import table_query as tq
 from docreader.answer_check import AnswerOutcome, ClaimStatus
-from docreader.check_queue import CheckLoadReport, QueueBuilt
-from docreader.checks import CHECKS_VERSION, CellState, CheckReport, CheckSummary, FieldStatus
-from docreader.evaluation import CheckReportRecord
+from docreader.checks import CHECKS_VERSION, CellState, FieldStatus
 from docreader.fields import Result
 from docreader.fields import spec as field_spec
-from docreader.gold import GoldPath, LoadKind
+from docreader.pdfpages import KIND_LABELS
 from docreader.quality import FLAG_NAMES, FLAG_ORDER
-from docreader.routing import RouteDecision
 from docreader.stages import STAGES, Stage, State
 
 if TYPE_CHECKING:
-    from docreader import pipeline
     from docreader.answer import Answer
     from docreader.answer_check import CheckedClaim, ShownPassage
-    from docreader.blind import BlindReport
-    from docreader.blind import PickReport as BlindPickReport
+    from docreader.check_queue import CheckLoadReport, QueueBuilt
+    from docreader.checks import CheckReport, CheckSummary
+    from docreader.checks_eval import CheckReportRecord
     from docreader.clauseview import ClauseView, Outline, OutlineRecord
     from docreader.decisions import UndoResult
-    from docreader.evaluation import (
-        CompareReport,
-        ExportReport,
-        FieldsRecord,
-        ResultRow,
-        SearchReport,
-        ShownCase,
-        ShownRecord,
-    )
     from docreader.extraction import ExtractedDocument, ExtractRun
     from docreader.fieldview import FieldStatusView, FieldsView, FieldView
-    from docreader.gold import FieldCounts, LoadReport, ParsedGold
     from docreader.indexing import IndexedDocument, IndexRun
-    from docreader.outcomes import CaseChange, FieldTotals, OutcomeCounts
     from docreader.parsing import ParsedDocument, ParseRun
     from docreader.passageview import PassageView
-    from docreader.questions import (
-        ClausesReport,
-        GenerateReport,
-        QuestionsReport,
-    )
-    from docreader.review import ReviewBuilt
+    from docreader.routing import RouteDecision
     from docreader.search import Hit, SearchResult
+    from docreader.stages import StageDoc, StageRun
     from docreader.table_answer import TableAnswer
+
 
 _KIND_LABELS = (
     ("text", "текст"),
@@ -122,7 +104,7 @@ def _elapsed(report: dict) -> str:
     started = datetime.fromisoformat(report["started_at"])
     finished = datetime.fromisoformat(report["finished_at"])
     seconds = (finished - started).total_seconds()
-    return f"{seconds:.1f}".replace(".", ",") + " с"
+    return numwords.decimal_comma(seconds, 1) + " с"
 
 
 def _name(entry: dict) -> str:
@@ -184,7 +166,7 @@ _KIND_CODES = ("text", "scan", "scan_with_text")
 
 
 def _percent(share: float) -> str:
-    return f"{share * 100:.1f}".replace(".", ",") + "%"
+    return numwords.decimal_comma(share * 100, 1) + "%"
 
 
 def render_reclassify_text(result: dict) -> str:
@@ -228,16 +210,11 @@ def render_page_kinds_text(result: dict) -> str:
 
 # --- list, show, verify --------------------------------------------------------------
 
-STATE_LABELS = {
+STATE_LABELS: dict[str, str] = {
     State.PENDING: "ожидает",
     State.DONE: "готово",
     State.NEEDS_REVIEW: "требует просмотра",
     State.FAILED: "ошибка",
-}
-KIND_LABELS = {
-    "text": "готовый текст",
-    "scan": "скан",
-    "scan_with_text": "скан со встроенным текстом",
 }
 _STAGE_NAMES = {
     Stage.RECOGNITION: "Распознавание",
@@ -263,6 +240,7 @@ _LIST_NAME_LIMIT = 40
 _PROBLEM_TEXT = {
     "missing": "копия отсутствует",
     "mismatch": "копия изменена (SHA-256 не совпадает)",
+    "outside": "путь копии вне папки копий — копия не открыта",
 }
 
 
@@ -311,7 +289,7 @@ def _minute_text(iso: str) -> str:
 
 
 def _decimal_text(value: float) -> str:
-    return f"{value:.2f}".replace(".", ",")
+    return numwords.decimal_comma(value, 2)
 
 
 def recognition_text(rec: dict) -> str:
@@ -391,19 +369,9 @@ def render_verify_text(result: dict) -> str:
 
 # --- read, text, text --page ---------------------------------------------------------
 
-_READ_STATE_WORDS = {
-    State.DONE: "готово",
-    State.NEEDS_REVIEW: "требует просмотра",
-    State.FAILED: "ошибка",
-}
-
 
 def _documents_word(count: int) -> str:
-    if count % 10 == 1 and count % 100 != 11:
-        return "документ"
-    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
-        return "документа"
-    return "документов"
+    return numwords.plural(count, "документ", "документа", "документов")
 
 
 def render_read_text(result: dict) -> str:
@@ -413,7 +381,7 @@ def render_read_text(result: dict) -> str:
     for doc in documents:
         line = (
             f"{doc['id']}  {doc['pages']:>2} стр.  "
-            f"{_READ_STATE_WORDS.get(doc['state'], doc['state'])}"
+            f"{STATE_LABELS.get(doc['state'], doc['state'])}"
         )
         if doc["reason"]:
             line += f": {doc['reason']}"
@@ -542,7 +510,7 @@ def _report_rows(report: dict) -> list[list[str]]:
                 str(doc["read"]),
                 *(str(doc["flags"][code]) for code in FLAG_ORDER),
                 str(doc["tables"]),
-                _READ_STATE_WORDS.get(doc["state"], doc["state"]),
+                STATE_LABELS.get(doc["state"], doc["state"]),
             ]
         )
     totals = report["totals"]
@@ -590,16 +558,12 @@ _RECOGNIZE_FLAG_LABELS = (
 
 
 def _scans_word(count: int) -> str:
-    if count % 10 == 1 and count % 100 != 11:
-        return "скан"
-    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
-        return "скана"
-    return "сканов"
+    return numwords.plural(count, "скан", "скана", "сканов")
 
 
 def _decimal(value: float) -> str:
     """One decimal place with a decimal comma: 3.8 → «3,8»."""
-    return f"{value:.1f}".replace(".", ",")
+    return numwords.decimal_comma(value, 1)
 
 
 def render_recognize_progress(
@@ -664,6 +628,9 @@ def render_recognize_text(data: dict) -> str:
         f"ошибок {totals['errors']}, "
         f"низкое качество {totals['flags'].get('low_recognition_quality', 0)}"
     )
+    # F-038: named only when the detector failed, so the usual line stays as it was
+    if totals.get("orientation_failed"):
+        total_line += f", сбой определения поворота {totals['orientation_failed']}"
     if totals["pages"]:
         average = totals["seconds"] / totals["pages"]
         total_line += (
@@ -686,11 +653,7 @@ _EVAL_VALUE_LABELS = (
 
 
 def _pages_word(count: int) -> str:
-    if count % 10 == 1 and count % 100 != 11:
-        return "страница"
-    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
-        return "страницы"
-    return "страниц"
+    return numwords.plural(count, "страница", "страницы", "страниц")
 
 
 def render_recognize_eval_text(data: dict, report_path: str, *, with_diff: bool = False) -> str:
@@ -787,7 +750,12 @@ def _quality_cell(value: float | None) -> str:
     return "—" if value is None else _decimal_text(value)
 
 
-def _aligned(rows: list[list[str]], left_columns: tuple[int, ...]) -> str:
+def counted(n: int, one: str, few: str, many: str) -> str:
+    """«N слово» with the Russian form of the word for N."""
+    return f"{n} {numwords.plural(n, one, few, many)}"
+
+
+def aligned(rows: list[list[str]], left_columns: tuple[int, ...]) -> str:
     """Columns padded to the widest cell; numbers right-aligned, text left-aligned."""
     widths = [max(len(row[col]) for row in rows) for col in range(len(rows[0]))]
     lines = []
@@ -836,7 +804,7 @@ def _recognition_rows(report: dict) -> list[list[str]]:
 
 def render_recognition_table(report: dict) -> str:
     """Text table of `recognize-report` (the report dict is `RecognitionReport.to_json()`)."""
-    return _aligned(_recognition_rows(report), _RECOGNITION_LEFT_COLUMNS)
+    return aligned(_recognition_rows(report), _RECOGNITION_LEFT_COLUMNS)
 
 
 def render_recognition_csv(report: dict) -> str:
@@ -872,11 +840,6 @@ def render_review_csv(pages: list[dict]) -> str:
     return _csv_text(rows)
 
 
-_PARSE_STATE_WORDS = {
-    "done": "готово",
-    "needs_review": "требует просмотра",
-    "failed": "ошибка",
-}
 _PARSE_STATE_WIDTH = 17
 _PARSE_FAILED_WORD = "ошибка"
 
@@ -886,43 +849,55 @@ def _page_text(page: int | None) -> str:
 
 
 def _parse_document_line(doc: ParsedDocument) -> str:
-    if doc.state == "failed":
+    if doc.state == State.FAILED:
         line = f"{doc.document_id}  {_PARSE_FAILED_WORD:<{_PARSE_STATE_WIDTH}}  "
         return line + doc.reason if doc.reason else line.rstrip()
-    word = _PARSE_STATE_WORDS.get(doc.state, doc.state)
+    word = STATE_LABELS.get(doc.state, doc.state)
     line = (
         f"{doc.document_id}  {word:<{_PARSE_STATE_WIDTH}}  "
         f"разделов {doc.sections}, пунктов {doc.clauses}, "
         f"стр. {_page_text(doc.first_page)}–{_page_text(doc.last_page)}"
     )
-    if doc.reason is not None:
-        line += f" — {doc.reason}"
-    return line
+    return _with_reason(line, doc.reason)
+
+
+def _empty_run(result: StageRun[StageDoc]) -> bool:
+    """Nothing was done and nothing was skipped or stopped: the output says «nothing to do»."""
+    return not result.documents and not result.skipped and result.stopped is None
+
+
+def _with_reason(line: str, reason: str | None) -> str:
+    return line if reason is None else f"{line} — {reason}"
+
+
+def _run_text(
+    result: StageRun[StageDoc], document_line: Callable[[StageDoc], str], total: str, details: str
+) -> str:
+    """The text every stage output shares: documents, skipped ones, the stopped one, the total.
+
+    `details` is added to the total in brackets once the run has a number.
+    """
+    lines = [document_line(doc) for doc in result.documents]
+    lines += [f"{item.document_id}  пропущен           {item.reason}" for item in result.skipped]
+    if result.stopped is not None:
+        lines.append(f"Остановлено на {result.stopped.document_id}: {result.stopped.reason}")
+    lines.append(f"{total} ({details})" if result.run_id is not None else total)
+    return "\n".join(lines)
 
 
 def render_parse_text(result: ParseRun) -> str:
     """Text of `docreader parse` (contracts/cli.md); no text of the contracts."""
-    lines = [_parse_document_line(doc) for doc in result.documents]
-    lines += [f"{item.document_id}  пропущен           {item.reason}" for item in result.skipped]
     totals = result.totals
     total = (
         f"Итого: разобрано {totals['parsed']}, требует просмотра {totals['needs_review']}, "
         f"ошибок {totals['failed']}, пропущено {totals['skipped']}"
     )
-    if result.run_id is not None:
-        total += f" (запуск {result.run_id})"
-    lines.append(total)
-    return "\n".join(lines)
+    return _run_text(result, _parse_document_line, total, f"запуск {result.run_id}")
 
 
 NOTHING_TO_EXTRACT = (
     "Нечего извлекать: поля всех договоров заполнены (заново: docreader extract --all)"
 )
-_EXTRACT_STATE_WORDS = {
-    "done": "готово",
-    "needs_review": "требует просмотра",
-    "failed": "ошибка",
-}
 _EXTRACT_STATE_WIDTH = 17
 _EXTRACT_FAILED_WORD = "ошибка"
 
@@ -932,10 +907,10 @@ def _field_labels(names: list[str]) -> str:
 
 
 def _extract_document_line(doc: ExtractedDocument) -> str:
-    if doc.state == "failed":
+    if doc.state == State.FAILED:
         line = f"{doc.document_id}  {_EXTRACT_FAILED_WORD:<{_EXTRACT_STATE_WIDTH}}  "
         return line + doc.reason if doc.reason else line.rstrip()
-    word = _EXTRACT_STATE_WORDS.get(doc.state, doc.state)
+    word = STATE_LABELS.get(doc.state, doc.state)
     not_found = f" ({_field_labels(doc.not_found_fields)})" if doc.not_found_fields else ""
     rejected = f" ({_field_labels(doc.rejected_fields)})" if doc.rejected_fields else ""
     line = (
@@ -943,9 +918,7 @@ def _extract_document_line(doc: ExtractedDocument) -> str:
         f"найдено {doc.found}, не найдено {doc.not_found}{not_found}, "
         f"отклонено {doc.rejected}{rejected}"
     )
-    if doc.reason is not None:
-        line += f" — {doc.reason}"
-    return line
+    return _with_reason(line, doc.reason)
 
 
 def render_extract_text(result: ExtractRun) -> str:
@@ -953,12 +926,8 @@ def render_extract_text(result: ExtractRun) -> str:
 
     Field values and quotes are never printed: the result carries none of them.
     """
-    if not result.documents and not result.skipped and result.stopped is None:
+    if _empty_run(result):
         return NOTHING_TO_EXTRACT
-    lines = [_extract_document_line(doc) for doc in result.documents]
-    lines += [f"{item.document_id}  пропущен           {item.reason}" for item in result.skipped]
-    if result.stopped is not None:
-        lines.append(f"Остановлено на {result.stopped.document_id}: {result.stopped.reason}")
     totals = result.totals
     total = (
         f"Итого: извлечено {totals['extracted']}, требует просмотра {totals['needs_review']}, "
@@ -966,21 +935,12 @@ def render_extract_text(result: ExtractRun) -> str:
         f"полей найдено {totals['fields_found']}, не найдено {totals['fields_not_found']}, "
         f"отклонено {totals['fields_rejected']}"
     )
-    if result.run_id is not None:
-        details = (
-            f"запуск {result.run_id}, модель {result.model}, "
-            f"подсказка {result.prompt_version}"
-        )
-        total += f" ({details})"
-    lines.append(total)
-    return "\n".join(lines)
+    details = (
+        f"запуск {result.run_id}, модель {result.model}, "
+        f"подсказка {result.prompt_version}"
+    )
+    return _run_text(result, _extract_document_line, total, details)
 
-_OUTLINE_STATE_WORDS: dict[str, str] = {
-    State.DONE: "готово",
-    State.NEEDS_REVIEW: "требует просмотра",
-    State.FAILED: "ошибка",
-    State.PENDING: "ожидает",
-}
 _RECOGNIZED_MARK = " [распознано]"
 _LOW_QUALITY_MARK = " [низкое качество распознавания]"
 _UNREAD_LABEL = "—"
@@ -1008,7 +968,7 @@ def _head_without_number(record: OutlineRecord) -> str:
 
 def render_outline_text(outline: Outline) -> str:
     """Text of `docreader outline` (contracts/cli.md «docreader outline»)."""
-    state_word = _OUTLINE_STATE_WORDS.get(outline.state, outline.state)
+    state_word = STATE_LABELS.get(outline.state, outline.state)
     header = (
         f"{outline.document_id} — разбор от {outline.parsed_at} "
         f"(запуск {outline.run_id}), {state_word}"
@@ -1065,12 +1025,6 @@ def render_clause_text(view: ClauseView) -> str:
     return "\n".join([header, "", *parts])
 
 
-_FIELDS_STATE_WORDS: dict[str, str] = {
-    State.DONE: "готово",
-    State.NEEDS_REVIEW: "требует просмотра",
-    State.FAILED: "ошибка",
-    State.PENDING: "ожидает",
-}
 _FIELDS_RESULT_WORDS: dict[str, str] = {
     Result.FOUND: "найдено",
     Result.NOT_FOUND: "не найдено",
@@ -1173,7 +1127,7 @@ def _field_block(view: FieldsView, field: FieldView) -> list[str]:
 
 def fields_header(view: FieldsView) -> str:
     """The first line of `docreader fields`: the extraction run, model, prompt and state."""
-    state_word = _FIELDS_STATE_WORDS.get(view.state, view.state)
+    state_word = STATE_LABELS.get(view.state, view.state)
     started = view.run_started_at.strftime("%Y-%m-%d")
     return (
         f"{view.document_id} — извлечение от {started} "
@@ -1218,37 +1172,29 @@ COUNTING_WARNING = (
 
 
 def _index_document_line(doc: IndexedDocument) -> str:
-    word = _EXTRACT_STATE_WORDS.get(doc.state, doc.state)
+    word = STATE_LABELS.get(doc.state, doc.state)
     prefix = f"{doc.document_id}  {word:<{_EXTRACT_STATE_WIDTH}}  "
-    if doc.state == "failed":
+    if doc.state == State.FAILED:
         return prefix + doc.reason if doc.reason else prefix.rstrip()
     line = (
         f"{prefix}отрывков {doc.passages}, по словам {doc.word_entries}, "
         f"по смыслу {doc.vectors}"
     )
-    if doc.reason is not None:
-        line += f" — {doc.reason}"
-    return line
+    return _with_reason(line, doc.reason)
 
 
 def render_index_text(result: IndexRun) -> str:
     """Text of `docreader index` (contracts/cli.md «docreader index»); no labels, no text."""
-    if not result.documents and not result.skipped and result.stopped is None:
+    if _empty_run(result):
         return NOTHING_TO_INDEX
-    lines = [_index_document_line(doc) for doc in result.documents]
-    lines += [f"{item.document_id}  пропущен           {item.reason}" for item in result.skipped]
-    if result.stopped is not None:
-        lines.append(f"Остановлено на {result.stopped.document_id}: {result.stopped.reason}")
     totals = result.totals
     total = (
         f"Итого: готово {totals['indexed']}, требует просмотра {totals['needs_review']}, "
         f"ошибок {totals['failed']}, пропущено {totals['skipped']}; "
         f"отрывков {totals['passages']}"
     )
-    if result.run_id is not None:
-        total += f" (запуск {result.run_id}, модель {result.model}, размерность {result.dims})"
-    lines.append(total)
-    return "\n".join(lines)
+    details = f"запуск {result.run_id}, модель {result.model}, размерность {result.dims}"
+    return _run_text(result, _index_document_line, total, details)
 
 
 _PART_NAMES = {"preamble": "преамбула", "main": "основной текст", "tail": "реквизиты"}
@@ -1283,7 +1229,7 @@ _SEARCH_NOTHING_FOUND = "Ничего не найдено"
 def _search_header(result: SearchResult) -> str:
     where = f" в {result.document_id}" if result.document_id else " по всем договорам"
     reranker = f"реранкер {result.reranker_model}" if result.reranked else "без реранкера"
-    seconds = f"{result.seconds:.1f}".replace(".", ",")
+    seconds = numwords.decimal_comma(result.seconds, 1)
     return (
         f"Запрос{where}, {reranker} — результатов {len(result.hits)} "
         f"(кандидатов по словам {result.word_candidates}, по смыслу {result.vector_candidates}), "
@@ -1348,7 +1294,7 @@ def answer_head(answer: Answer) -> str:
         verdict = "ошибка ответа модели"
         if answer.failure:
             verdict += f": {answer.failure}"
-    seconds = f"{answer.seconds:.1f}".replace(".", ",")
+    seconds = numwords.decimal_comma(answer.seconds, 1)
     return f"{scope} — {verdict}, {seconds} с"
 
 
@@ -1458,654 +1404,6 @@ def render_answer_text(answer: Answer) -> str:
         lines.append("")
         lines += block
     return "\n".join(lines) + "\n"
-
-
-# --- eval load (contracts/cli.md «docreader eval load») ---
-
-_ACCEPTED_WORDS: tuple[tuple[GoldPath, str], ...] = (
-    (GoldPath.AGREE, "совпало"),
-    (GoldPath.CONFIRMED, "подтверждено"),
-    (GoldPath.CHOSEN, "выбрано из двух"),
-    (GoldPath.TYPED, "вписано"),
-    (GoldPath.TEMPLATE, "из шаблона"),
-)
-
-
-def _plural(n: int, one: str, few: str, many: str) -> str:
-    """«N слово» with the Russian form of the word for N."""
-    if n % 10 == 1 and n % 100 != 11:
-        word = one
-    elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        word = few
-    else:
-        word = many
-    return f"{n} {word}"
-
-
-def _accepted_parts(kind: LoadKind, paths: dict[str, int], absent: int) -> list[str]:
-    parts: list[str] = []
-    for path, word in _ACCEPTED_WORDS:
-        n = paths.get(path.value, 0)
-        if path is GoldPath.TEMPLATE and kind is LoadKind.TEMPLATE:
-            n -= absent  # a template «отсутствует» cell is stored with path template
-        if n:
-            parts.append(f"{word} {n}")
-    if absent:
-        parts.append(f"отсутствует {absent}")
-    return parts
-
-
-def _field_part(kind: LoadKind, name: str, counts: FieldCounts) -> str:
-    """«name accepted/covered» with the by-path split when it is not just «из шаблона»."""
-    head = f"{name} {counts.accepted}/{counts.covered}"
-    parts = _accepted_parts(kind, counts.paths, counts.absent)
-    if counts.absent or len(counts.paths) > 1 or kind is LoadKind.REVIEW:
-        return f"{head} ({', '.join(parts)})" if parts else head
-    return head
-
-
-def render_eval_load_text(parsed: ParsedGold, report: LoadReport) -> str:
-    """Output of `eval load`: counts, problems and the version; never a cell value."""
-    docs = {doc for doc, _ in parsed.coverage}
-    fields = {field for _, field in parsed.coverage}
-    lines: list[str] = []
-    if parsed.kind is LoadKind.REVIEW:
-        cards = _plural(len(parsed.coverage), "карточка", "карточки", "карточек")
-        lines.append(f"Загрузка: ответы страницы проверки ({cards})")
-    else:
-        rows = _plural(len(docs), "строка", "строки", "строк")
-        columns = _plural(len(fields), "поле", "поля", "полей")
-        lines.append(f"Загрузка: шаблон ({rows}, {columns})")
-
-    accepted = len(parsed.values)
-    parts = _accepted_parts(parsed.kind, report.paths, report.absent)
-    head = f"  принято {accepted}" + (f": {', '.join(parts)}" if parts else "")
-    lines.append(f"{head}; пропущено {report.unlabeled}")
-
-    reasons = Counter(e.reason for e in parsed.errors)
-    for error in parsed.errors:
-        lines.append(f"  ошибок вида {reasons[error.reason]}: {error.where} — {error.reason}")
-    if parsed.skipped_rows:
-        skipped = "; ".join(f"{s.where} — {s.reason}" for s in parsed.skipped_rows)
-        lines.append(f"  пропущены строки: {skipped}")
-
-    diff = report.diff
-    lines.append(
-        f"  в пределах файла: добавлено {len(diff.added)}, изменено {len(diff.changed)}, "
-        f"убрано {len(diff.removed)}"
-    )
-    if diff.other_kind:
-        lines.append(f"  из файла другого вида: {len(diff.other_kind)}")
-    if report.fields:
-        by_field = ", ".join(_field_part(parsed.kind, n, c) for n, c in report.fields.items())
-        lines.append(f"  по полям: {by_field}")
-    lines.append(f"  версия эталона: {report.gold_sha256[:12]}")
-    if report.needs_confirmation:
-        removed = _plural(len(diff.removed), "значение", "значения", "значений")
-        lines.append(f"  убирается {removed}: повторите с --yes, чтобы заменить")
-    return "\n".join(lines)
-
-
-def render_eval_load_json(parsed: ParsedGold, report: LoadReport) -> str:
-    """JSON of `eval load`: counts and problem places only, no values and no text."""
-    diff = report.diff
-    payload = {
-        "kind": parsed.kind.value,
-        "added": len(diff.added),
-        "changed": len(diff.changed),
-        "removed": len(diff.removed),
-        "same": len(diff.same),
-        "other_kind": len(diff.other_kind),
-        "paths": dict(report.paths),
-        "absent": report.absent,
-        "unlabeled": report.unlabeled,
-        "fields": {name: c.as_json() for name, c in report.fields.items()},
-        "errors": [{"where": e.where, "reason": e.reason} for e in parsed.errors],
-        "skipped_rows": [{"where": s.where, "reason": s.reason} for s in parsed.skipped_rows],
-        "needs_confirmation": report.needs_confirmation,
-        "load_id": report.load_id,
-        "gold_sha256": report.gold_sha256,
-    }
-    return json.dumps(payload, ensure_ascii=False, indent=2)
-
-
-# --- eval review (contracts/cli.md «docreader eval review») ---
-
-_MARK_WORDS = (
-    ("changed", "изменилось"),
-    ("disagree", "разошлось"),
-    ("rules_only", "только правила"),
-    ("none", "никто"),
-    ("model_only", "только модель"),
-    ("agree", "совпало"),
-)
-
-
-def render_eval_review_text(built: ReviewBuilt) -> str:
-    """Output of `eval review`: path and counts; never a value or a quote."""
-    parts = ", ".join(f"{word} {built.marks.get(mark, 0)}" for mark, word in _MARK_WORDS)
-    lines = [
-        f"Страница проверки: {built.path}",
-        f"  карточек {built.cards}: {parts}",
-        f"  уже с ответом из эталона: {built.carried}",
-    ]
-    if built.blind_waiting:
-        lines.append(
-            "  ждут слепой разметки (карточки не показаны): " + ", ".join(built.blind_waiting)
-        )
-    if built.without_places:
-        lines.append(
-            f"  без разбора на пункты (parse не выполнен): "
-            f"{_plural(built.without_places, 'документ', 'документа', 'документов')}"
-            " — места для их карточек не построены"
-        )
-    lines.append("  места для карточек без значения — только поиск по словам")
-    return "\n".join(lines)
-
-
-def render_eval_review_json(built: ReviewBuilt) -> str:
-    """JSON of `eval review`: path and counts only."""
-    payload = {
-        "path": built.path,
-        "build": built.build,
-        "cards": built.cards,
-        "marks": built.marks,
-        "carried": built.carried,
-        "blind_waiting": built.blind_waiting,
-        "without_places": built.without_places,
-    }
-    return json.dumps(payload, ensure_ascii=False, indent=2)
-
-
-# --- eval fields (contracts/cli.md «docreader eval fields») ---
-
-_OUTCOME_WORDS = (
-    ("correct", "верно"),
-    ("wrong", "неверно"),
-    ("missed", "пропущено"),
-    ("invented", "придумано"),
-    ("unlabeled", "не размечено"),
-    ("no_result", "нет результата"),
-    ("manual", "вручную"),
-)
-_TABLE_HEADS = ("верно", "неверно", "пропущено", "придумано", "нет рез.", "не разм.")
-_TABLE_KEYS = ("correct", "wrong", "missed", "invented", "no_result", "unlabeled")
-
-
-def _counts_by_name(counts: OutcomeCounts) -> dict[str, int]:
-    return {o.value: n for o, n in counts.counts.items()}
-
-
-def _provenance_short(record: FieldsRecord) -> str:
-    prov = record.provenance
-    if record.stage == "rules":
-        return f"правила {prov.get('rules_version', '')}"
-    if "runs" in prov:
-        runs = prov["runs"]
-        parts = sorted({f"подсказка {r['prompt_version']}, {r['model']}" for r in runs})
-        return "извлечение; " + ("; ".join(parts) if parts else "результатов нет")
-    return f"файл; {prov.get('source', '')}".rstrip("; ")
-
-
-def _blind_short(blind: dict | None) -> str:
-    if blind is None:
-        return "слепой контроль: не проводился"
-    return f"слепой контроль: запись {blind.get('record', '?')}"
-
-
-def _field_table(items: Sequence[FieldTotals]) -> list[str]:
-    rows: list[list[str]] = []
-    for item in items:
-        counts = _counts_by_name(item.counts)
-        scored = item.counts.scored
-        row = [item.field, f"{counts['correct']}/{scored}"]
-        row += [str(counts[k]) for k in _TABLE_KEYS[1:]]
-        rows.append(row)
-    heads = ["поле", *_TABLE_HEADS]
-    width = [max(len(r[i]) for r in [heads, *rows]) for i in range(len(heads))]
-    lines = ["  " + "  ".join(h.ljust(w) if i == 0 else h.rjust(w)
-                              for i, (h, w) in enumerate(zip(heads, width, strict=True)))]
-    for r in rows:
-        lines.append("  " + "  ".join(c.ljust(w) if i == 0 else c.rjust(w)
-                                      for i, (c, w) in enumerate(zip(r, width, strict=True))))
-    return lines
-
-
-def render_eval_fields_text(record: FieldsRecord) -> str:
-    """Output of `eval fields`: numbers and field names only; never a value or a quote."""
-    counts = _counts_by_name(record.totals.overall)
-    label = f" «{record.label}»" if record.label else ""
-    share = (
-        "" if record.reviewed_share is None else f", из проверки {record.reviewed_share:.0%}"
-    )
-    parts = ", ".join(
-        f"{word} {counts[key]}" for key, word in _OUTCOME_WORDS if counts[key] or key == "correct"
-    )
-    lines = [
-        f"Сравнение полей: запись {record.record}{label} ({_provenance_short(record)})",
-        f"  версия эталона {record.gold_version[:12]}{share}; {_blind_short(record.blind)}",
-        f"  пар {record.pairs}: {parts}",
-    ]
-    if record.totals.fields:
-        lines += _field_table(record.totals.fields)
-    if record.totals.not_extracted:
-        lines.append("  поля, которые этап не извлекает (нет результата):")
-        lines += _field_table(record.totals.not_extracted)
-    lines.append(f"  разбор: {record.review_file}")
-    return "\n".join(lines)
-
-
-def render_eval_fields_json(record: FieldsRecord) -> str:
-    """JSON of `eval fields`: counts, field names and paths only."""
-
-    def item(t: FieldTotals) -> dict:
-        return {"field": t.field, "counts": _counts_by_name(t.counts)}
-
-    payload = {
-        "record": record.record,
-        "stage": record.stage,
-        "label": record.label,
-        "pairs": record.pairs,
-        "counts": _counts_by_name(record.totals.overall),
-        "fields": [item(t) for t in record.totals.fields],
-        "not_extracted": [item(t) for t in record.totals.not_extracted],
-        "review_file": record.review_file,
-        "gold_version": record.gold_version,
-        "reviewed_share": record.reviewed_share,
-        "blind": record.blind,
-    }
-    return json.dumps(payload, ensure_ascii=False, indent=2)
-
-
-# --- eval template and blind control (contracts/cli.md) ---
-
-
-def render_eval_template_text(path: str, documents: int, fields: int, field_set: str) -> str:
-    sets = {"prototype": "прототипа", "queue1": "очередь 1", "all": "весь каталог"}
-    first = "" if field_set == "prototype" else "; прототипа 6 — первыми"
-    return "\n".join([
-        f"Шаблон: {path}",
-        f"  документов {documents}, полей {fields} ({sets[field_set]}{first})",
-        "  ячейки пусты; «отсутствует» — поля нет в договоре; варианты — через « || »",
-    ])
-
-
-def render_eval_template_json(path: str, documents: int, fields: int) -> str:
-    return json.dumps(
-        {"path": path, "documents": documents, "fields": fields}, ensure_ascii=False, indent=2
-    )
-
-
-def render_eval_blind_pick_text(report: BlindPickReport) -> str:
-    layer = ", ".join(report.text_layer) if report.text_layer else "нет"
-    return "\n".join([
-        f"Слепой контроль: {', '.join(report.documents)} (текстовый слой: {layer})",
-        f"Шаблон: {report.template} — разметьте до проверки их карточек",
-    ])
-
-
-def render_eval_blind_pick_json(report: BlindPickReport) -> str:
-    return json.dumps(
-        {"documents": report.documents, "text_layer": report.text_layer,
-         "template": report.template},
-        ensure_ascii=False, indent=2,
-    )
-
-
-# --- eval results, show, compare, export (contracts/cli.md) ---
-
-_ALL_OUTCOME_WORDS = {
-    **dict(_OUTCOME_WORDS),
-    "same": "совпало", "differs": "разошлось", "blind_only": "только слепое",
-    "reviewed_only": "только проверка",
-}
-_SEARCH_STAGES = frozenset({"search_plain", "search_rerank"})
-_STAGE_WORDS = {
-    "fields": "поля", "rules": "правила", "search_plain": "поиск без реранкера",
-    "search_rerank": "поиск с реранкером", "gold_blind": "слепой контроль",
-    "checks": "польза правил", "highlight": "выделение",
-    "review_time": "время просмотра",
-}
-
-
-def _part_text(part: float, whole: float) -> str:
-    return f"{part:g}/{whole:g}" + (f" ({part / whole:.0%})" if whole else "")
-
-
-def _headline(stage: str, metrics: dict) -> str:
-    """The main numbers of a record in one phrase."""
-    if stage in ("fields", "rules", "highlight"):
-        overall = metrics.get("overall", {})
-        correct = overall.get("counts", {}).get("correct")
-        if correct is None:
-            return ""
-        return f"верно {_part_text(correct, overall.get('scored', 0))}"
-    if stage == "gold_blind":
-        if "confirmed_pairs" not in metrics:
-            return ""
-        return (
-            f"разошлось {metrics.get('confirmed_differs', 0)} из {metrics['confirmed_pairs']}"
-            f" при подтверждённом значении системы"
-        )
-    if stage == "review_time":
-        if "ratio" not in metrics:
-            return ""
-        return (
-            f"экран {metrics['screen_per_value']:.1f} с, страница "
-            f"{metrics['page_per_value']:.1f} с на значение, "
-            f"отношение {metrics['ratio']:.2f}"
-        )
-    if stage == "checks":
-        o = metrics.get("overall", {})
-        return (
-            f"в очереди неверных {_part_text(o.get('wrong_in_queue', 0), o.get('wrong', 0))}, "
-            f"верных {_part_text(o.get('right_in_queue', 0), o.get('right', 0))}"
-        )
-    if "participating" in metrics:
-        n = metrics["participating"]
-        return (
-            f"первое место {_part_text(metrics.get('first', 0), n)}, "
-            f"первые пять {_part_text(metrics.get('top5', 0), n)}, "
-            f"не найден {metrics.get('not_found', 0)}"
-        )
-    return ""
-
-
-def _row_json(row: ResultRow, *, with_metrics: bool = False) -> dict:
-    data = {
-        "id": row.id,
-        "created_at": row.created_at.isoformat(timespec="seconds"),
-        "label": row.label,
-        "stage": row.stage,
-        "gold_version": row.gold_version,
-        "current_gold": row.current_gold,
-        "reviewed_share": row.reviewed_share,
-        "blind": row.blind,
-        "review_file": row.review_file,
-        "provenance": row.provenance,
-    }
-    if with_metrics:
-        data["metrics"] = row.metrics
-    return data
-
-
-def _provenance_text(provenance: dict) -> str:
-    """The origin of a record on one line: code, model runs, settings (no contract text)."""
-    parts = [f"код {provenance.get('code_version', '—')}"]
-    for key, value in provenance.items():
-        if key == "code_version":
-            continue
-        if key == "runs":
-            parts += [
-                f"запуск {r.get('id')} ({r.get('model') or '—'}, {r.get('prompt_version') or '—'})"
-                for r in value
-            ]
-        elif isinstance(value, (dict, list)):
-            parts.append(f"{key} {json.dumps(value, ensure_ascii=False, sort_keys=True)}")
-        else:
-            parts.append(f"{key} {value}")
-    return "; ".join(parts)
-
-
-def _version_text(row: ResultRow) -> str:
-    if row.gold_version is None:
-        return "—"
-    return row.gold_version[:12] + ("" if row.current_gold else " (прежняя)")
-
-
-def render_eval_results_text(rows: Sequence[ResultRow]) -> str:
-    if not rows:
-        return "Записей нет: docreader eval fields, eval search или eval blind report"
-    table = [["№", "дата", "метка", "этап", "версия эталона", "главные метрики"]]
-    for r in rows:
-        extra = []
-        if r.reviewed_share is not None:
-            extra.append(f"проверено {r.reviewed_share:.0%}")
-        if r.stage != "gold_blind" and r.blind and "confirmed_pairs" in r.blind:
-            extra.append(
-                f"слепой контроль {r.blind.get('confirmed_differs', 0)} из "
-                f"{r.blind['confirmed_pairs']}"
-            )
-        headline = "; ".join(p for p in (_headline(r.stage, r.metrics), *extra) if p)
-        table.append([
-            str(r.id), f"{r.created_at:%Y-%m-%d %H:%M}", r.label or "—",
-            _STAGE_WORDS.get(r.stage, r.stage), _version_text(r), headline,
-        ])
-    return _aligned(table, left_columns=(2, 3, 4, 5))
-
-
-def render_eval_results_json(rows: Sequence[ResultRow]) -> str:
-    return json.dumps(
-        {"records": [_row_json(r, with_metrics=True) for r in rows]}, ensure_ascii=False, indent=2
-    )
-
-
-def _case_line(row: ResultRow, case: ShownCase) -> str:
-    flags = f" [{', '.join(case.flags)}]" if case.flags else ""
-    if row.stage in _SEARCH_STAGES:
-        if "excluded" in case.flags:
-            what = "вне метрик"
-        else:
-            what = f"место {case.place}" if case.place is not None else "не найден"
-        return f"  {case.question_key} {case.document_id} {what}{flags}"
-    word = _ALL_OUTCOME_WORDS.get(case.outcome or "", case.outcome or "—")
-    return f"  {case.document_id} {case.field} {word}{flags}"
-
-
-def render_eval_show_text(shown: ShownRecord) -> str:
-    row = shown.row
-    label = f" «{row.label}»" if row.label else ""
-    lines = [
-        f"Запись {row.id}{label}: {_STAGE_WORDS.get(row.stage, row.stage)}, "
-        f"версия эталона {_version_text(row)}",
-    ]
-    head = _headline(row.stage, row.metrics)
-    if head:
-        lines.append(f"  {head}")
-    lines.append(f"  происхождение: {_provenance_text(row.provenance)}")
-    overall = row.metrics.get("overall", {}) if row.stage in ("fields", "rules") else {}
-    counts = overall.get("counts")
-    if counts:
-        lines.append("  " + ", ".join(
-            f"{word} {counts[key]}" for key, word in _OUTCOME_WORDS if counts.get(key)
-        ))
-    lines.append(f"Случаев по фильтру: {len(shown.cases)}")
-    lines += [_case_line(row, c) for c in shown.cases]
-    return "\n".join(lines)
-
-
-def render_eval_show_json(shown: ShownRecord) -> str:
-    payload = {
-        "record": _row_json(shown.row, with_metrics=True),
-        "cases": [
-            {
-                "case_key": c.case_key, "document_id": c.document_id, "field": c.field,
-                "question_key": c.question_key, "outcome": c.outcome, "place": c.place,
-                "flags": list(c.flags),
-            }
-            for c in shown.cases
-        ],
-    }
-    return json.dumps(payload, ensure_ascii=False, indent=2)
-
-
-def _changes_json(items: Sequence[CaseChange]) -> list[dict]:
-    return [{"case_key": c.case_key, "before": c.before, "after": c.after} for c in items]
-
-
-def render_eval_compare_text(report: CompareReport) -> str:
-    c = report.comparison
-    lines = [
-        f"Сравнение записей {report.a.id} и {report.b.id}: "
-        f"{_STAGE_WORDS.get(report.a.stage, report.a.stage)}"
-    ]
-    if c.gold_differs:
-        lines.append(
-            f"  разные версии эталона: {_version_text(report.a)} и {_version_text(report.b)} — "
-            "часть различий из-за эталона, она в отдельной группе"
-        )
-    changed = [(k, a, b) for k, (a, b) in c.metrics.items() if a != b]
-    if changed:
-        lines.append("  метрики, которые изменились:")
-        lines += [f"    {k}: {a:g} → {b:g}" for k, a, b in changed]
-    else:
-        lines.append("  метрики не изменились")
-    groups = (
-        ("стало лучше", c.better), ("стало хуже", c.worse), ("вне сравнения", c.outside),
-        ("из-за эталона", c.by_gold),
-    )
-    for title, items in groups:
-        if not items and title == "из-за эталона":
-            continue
-        lines.append(f"  {title}: {len(items)}")
-        lines += [f"    {i.case_key}: {i.before} → {i.after}" for i in items]
-    return "\n".join(lines)
-
-
-def render_eval_compare_json(report: CompareReport) -> str:
-    c = report.comparison
-    payload = {
-        "a": report.a.id,
-        "b": report.b.id,
-        "stage": report.a.stage,
-        "gold_differs": c.gold_differs,
-        "metrics": {k: [a, b] for k, (a, b) in c.metrics.items()},
-        "better": _changes_json(c.better),
-        "worse": _changes_json(c.worse),
-        "outside": _changes_json(c.outside),
-        "by_gold": _changes_json(c.by_gold),
-    }
-    return json.dumps(payload, ensure_ascii=False, indent=2)
-
-
-def render_eval_export_text(report: ExportReport) -> str:
-    return f"Выгрузка: {report.path}\n  записей {report.records}"
-
-
-def render_eval_export_json(report: ExportReport) -> str:
-    return json.dumps({"path": report.path, "records": report.records}, ensure_ascii=False)
-
-
-# --- eval questions (contracts/cli.md «Вопросы») ---
-
-
-def render_eval_questions_load_text(report: QuestionsReport) -> str:
-    lines: list[str] = []
-    for f in report.files:
-        lines.append(
-            f"Вопросы: {f.file} — загружено {f.loaded}, заменено {f.replaced}, "
-            f"ошибок {len(f.errors)}"
-        )
-        lines += [f"  вопрос {e.number}: {e.reason}" for e in f.errors]
-    c = report.composition
-    lines.append(
-        f"Набор: {_plural(c.total, 'вопрос', 'вопроса', 'вопросов')} — текст {c.text}, "
-        f"таблица {c.table}, оба {c.both}; без ответа {c.no_answer}; "
-        f"с ложной посылкой {c.false_premise}"
-    )
-    lines += [f"  {w}" for w in report.warnings]
-    for conflict in report.conflicts:
-        lines.append(
-            f"  вопрос {conflict.key} есть в двух файлах ({conflict.files[0]} и "
-            f"{conflict.files[1]}): признаки взяты из последнего"
-        )
-    return "\n".join(lines)
-
-
-def render_eval_questions_generate_text(report: GenerateReport) -> str:
-    return "\n".join([
-        f"Предложенные вопросы: {report.path}",
-        f"  с ответом {report.with_answer}, без ответа {report.no_answer}"
-        + (f" (не хватило {report.no_answer_shortfall})" if report.no_answer_shortfall else "")
-        + ", "
-        f"с ложной посылкой {report.false_premise} (не хватило пар {report.shortfall})",
-        "  просмотрите файл, уберите лишние и загрузите: docreader eval questions load …",
-    ])
-
-
-def render_eval_questions_clauses_text(report: ClausesReport) -> str:
-    return "\n".join([
-        f"Пункты из ответов: {report.path}",
-        f"  вопросов без пункта {report.without_clause}: предложено {report.proposed}, "
-        f"без подтверждённых утверждений {report.no_confirmed}",
-    ])
-
-
-# --- eval blind report (feature 02, T025) -------------------------------------------------------
-
-
-def _blind_percent(part: int, whole: int) -> str:
-    return f"{part / whole * 100:.1f}".replace(".", ",") + "%" if whole else "—"
-
-
-def render_eval_blind_report_text(report: BlindReport) -> str:
-    t = report.totals
-    lines = [
-        f"Слепой контроль: запись {report.record}",
-        f"  пар {t.pairs}: совпало {t.same}, разошлось {t.differs}, нет слепого "
-        f"{t.reviewed_only}, не проверено {t.blind_only}",
-        f"  при подтверждённом значении системы: разошлось {t.confirmed_differs} из "
-        f"{t.confirmed_pairs} ({_blind_percent(t.confirmed_differs, t.confirmed_pairs)}; "
-        "ориентир ≤ 3%)",
-    ]
-    if t.not_reviewed:
-        lines.append(f"  проверено до слепой разметки (не в итоге): {t.not_reviewed}")
-    lines.append(f"  разбор: {report.review_file}")
-    return "\n".join(lines)
-
-
-def render_eval_blind_report_json(report: BlindReport) -> str:
-    return json.dumps(report.to_json(), ensure_ascii=False, indent=2)
-
-
-# --- eval search (feature 02, T037) -------------------------------------------------------------
-
-
-def _search_share(count: int, whole: int) -> str:
-    return f"{count} / {whole} ({round(count / whole * 100)}%)" if whole else f"{count} / 0"
-
-
-def _search_median(value: float | None) -> str:
-    if value is None:
-        return "—"
-    return str(int(value)) if value == int(value) else str(value).replace(".", ",")
-
-
-def render_eval_search_text(report: SearchReport) -> str:
-    plain, rerank = report.variants["search_plain"], report.variants["search_rerank"]
-    ids = report.records
-    lines = [
-        f"Замер поиска: записи {ids['search_plain']} (без реранкера) и "
-        f"{ids['search_rerank']} (с реранкером)",
-        f"  вопросов {report.questions}: участвуют {plain['participating']}, без ответа "
-        f"{report.no_answer}, вида «таблица» {report.table}, "
-        f"пункт не указан {report.unspecified}",
-    ]
-    table = [["", "первое место", "первые пять", "медиана", "не найден"]]
-    for name, m in (("без реранкера", plain), ("с реранкером", rerank)):
-        whole = m["participating"]
-        table.append([
-            name, _search_share(m["first"], whole), _search_share(m["top5"], whole),
-            _search_median(m["median_place"]), str(m["not_found"]),
-        ])
-    widths = [max(len(r[i]) for r in table) for i in range(5)]
-    for row in table:
-        cells = "  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True))
-        lines.append("  " + cells.rstrip())
-    lines.append(f"  разбор: {report.review_file}")
-    return "\n".join(lines)
-
-
-def render_eval_search_json(report: SearchReport) -> str:
-    return json.dumps(
-        {
-            "records": report.records, "variants": report.variants,
-            "questions": report.questions, "review_file": report.review_file,
-            "no_answer": report.no_answer, "table": report.table,
-            "unspecified": report.unspecified,
-        },
-        ensure_ascii=False, indent=2,
-    )
 
 
 def render_check_text(report: CheckReport) -> str:
@@ -2247,7 +1545,11 @@ def render_check_queue_text(built: QueueBuilt) -> str:
     ])
 
 
-_DECISION_WORDS = {"confirm": "подтверждено", "correct": "исправлено", "absent": "в договоре нет"}
+_LOAD_DECISION_WORDS = {
+    "confirm": "подтверждено",
+    "correct": "исправлено",
+    "absent": "в договоре нет",
+}
 _LOAD_ERRORS = {
     "agree_without_value": "«верно» без найденного значения",
     "clause_unknown": "пункта нет в договоре",
@@ -2260,7 +1562,7 @@ _LOAD_ERRORS = {
 def render_check_load_text(report: CheckLoadReport) -> str:
     """`check load`: counts, card keys and reason words only (FR-013)."""
     accepted = sum(report.accepted.values())
-    parts = ", ".join(f"{_DECISION_WORDS[k]} {n}" for k, n in report.accepted.items())
+    parts = ", ".join(f"{_LOAD_DECISION_WORDS[k]} {n}" for k, n in report.accepted.items())
     lines = [
         f"Решения: ответы страницы очереди ({report.cards} карточек)",
         f"  принято {accepted}: {parts}; пропущено {report.skipped}",
@@ -2381,11 +1683,11 @@ def excluded_line(result: tq.Result) -> str | None:
 
 
 def table_head(answer: TableAnswer) -> str:
-    seconds = f"{answer.seconds:.1f}".replace(".", ",")
+    seconds = numwords.decimal_comma(answer.seconds, 1)
     tail = f"повторов {int(answer.retried)}; {seconds} с"
     result = answer.result
     if answer.outcome.value == "answered" and result is not None:
-        count = _plural(result.count, "договор", "договора", "договоров")
+        count = counted(result.count, "договор", "договора", "договоров")
         if result.include_unreviewed:
             count += ", включает непроверенные значения"
         return (
@@ -2440,35 +1742,6 @@ _ROUTE_NOTE_TEXT = {
     "include_unreviewed_ignored": "--include-unreviewed не применён: маршрут «текст»",
     "table_no_answer": "По тексту — docreader ask без --auto",
 }
-_TABLE_NO_ANSWER = ("refused", "clarify", "unsupported")
-
-
-def route_notes(
-    decision: RouteDecision,
-    *,
-    passages: int | None,
-    include_unreviewed: bool,
-    table_outcome: str | None,
-) -> list[str]:
-    """Note codes of a routed question, in the fixed order (tests/unit/test_routing_render.py)."""
-    notes: list[str] = []
-    if decision.second_part:
-        notes.append("second_part")
-    if decision.method == "default":
-        notes.append("default_route")
-    if decision.method == "document" and decision.counting_cue is not None:
-        notes.append("not_a_count")
-    if decision.several_documents:
-        notes.append("several_documents")
-    if decision.route == "table" and passages is not None:
-        notes.append("passages_ignored")
-    if decision.route == "text" and include_unreviewed:
-        notes.append("include_unreviewed_ignored")
-    if decision.route == "table" and table_outcome in _TABLE_NO_ANSWER:
-        notes.append("table_no_answer")
-    return notes
-
-
 def _route_basis(decision: RouteDecision) -> str:
     if decision.method == "document":
         source = "из вопроса" if decision.document_source == "question" else "из параметра"
@@ -2518,7 +1791,6 @@ _PROCESS_TABLE_HEADER = ["ID", *_LIST_HEADER[6:]]
 
 def render_process_progress(event: pipeline.ProcessEvent) -> str | None:
     """One progress line of a `process` event; `None` when the event prints nothing."""
-    from docreader import pipeline  # lazy: pipeline imports stage modules that import render
     if isinstance(event, pipeline.IntakeDone):
         return (
             f"Приём: добавлено {event.added}, уже было {event.existing}, "
@@ -2540,7 +1812,7 @@ def render_process_progress(event: pipeline.ProcessEvent) -> str | None:
             )
         return f"Службы: {'; '.join(parts)}"
     if isinstance(event, pipeline.StageStarted):
-        count = _plural(event.documents, "документ", "документа", "документов")
+        count = counted(event.documents, "документ", "документа", "документов")
         return f"[{event.number}/{event.total}] {_STAGE_NAMES[event.stage]}: {count}"
     if isinstance(event, pipeline.DocumentStarted):
         number = STAGES.index(event.stage) + 1
@@ -2563,7 +1835,7 @@ def _process_header(result: pipeline.ProcessResult) -> str:
     if result.stage_runs:
         first, last = min(result.stage_runs.values()), max(result.stage_runs.values())
         parts.append(f"запуск {first}" if first == last else f"запуски {first}–{last}")
-    parts.append(_plural(len(result.documents), "документ", "документа", "документов"))
+    parts.append(counted(len(result.documents), "документ", "документа", "документов"))
     total = round(result.seconds)
     parts.append(f"{total // 3600}:{total % 3600 // 60:02d}:{total % 60:02d}")
     return "Обработка: " + ", ".join(parts)
@@ -2617,7 +1889,6 @@ def _process_tail(result: pipeline.ProcessResult) -> list[str]:
 
 def render_process_summary(result: pipeline.ProcessResult) -> str:
     """The summary `process` prints to stdout."""
-    from docreader import pipeline  # lazy: pipeline imports stage modules that import render
     lines: list[str] = []
     if result.outcome is pipeline.Outcome.SERVICES_UNAVAILABLE:
         lines.append("Нельзя начать: недоступны службы")
@@ -2680,7 +1951,6 @@ def _services_json(event: pipeline.ServicesChecked) -> dict:
 
 def process_event_json(event: pipeline.ProcessEvent | pipeline.ProcessResult) -> str:
     """One JSON object on one line: a progress event or, last, the `summary`."""
-    from docreader import pipeline  # lazy: pipeline imports stage modules that import render
     body: dict
     if isinstance(event, pipeline.IntakeDone):
         body = {"event": "intake_done", **_intake_json(event)}
@@ -2719,59 +1989,3 @@ def process_event_json(event: pipeline.ProcessEvent | pipeline.ProcessResult) ->
             "seconds": event.seconds,
         }
     return json.dumps(body, ensure_ascii=False)
-
-
-# --- review time (feature 12e, T017; the measurement of quickstart Б) ---------------
-
-_DURATION_PART = re.compile(r"[0-9]+")
-
-
-def parse_duration(text: str) -> int:
-    """Seconds from «MM:СС» or «Ч:ММ:СС»; the minutes of MM:СС are unbounded, the rest 0–59."""
-    error = ValueError(f"Время вида ММ:СС или Ч:ММ:СС, больше нуля: {text}")
-    parts = text.strip().split(":")
-    if len(parts) not in (2, 3) or not all(_DURATION_PART.fullmatch(p) for p in parts):
-        raise error
-    numbers = [int(p) for p in parts]
-    if len(numbers) == 2:
-        minutes, seconds = numbers
-        if seconds > 59:
-            raise error
-        total = minutes * 60 + seconds
-    else:
-        hours, minutes, seconds = numbers
-        if minutes > 59 or seconds > 59:
-            raise error
-        total = hours * 3600 + minutes * 60 + seconds
-    if total <= 0:
-        raise error
-    return total
-
-
-def format_duration(seconds: int) -> str:
-    """«М:СС» below an hour, «Ч:ММ:СС» from an hour on."""
-    hours, rest = divmod(seconds, 3600)
-    minutes, secs = divmod(rest, 60)
-    if hours:
-        return f"{hours}:{minutes:02d}:{secs:02d}"
-    return f"{minutes}:{secs:02d}"
-
-
-def render_review_time_text(record: dict) -> str:
-    """Output of `review-time` for one record: durations and ratios, no contract text."""
-    first = f"Запись {record['id']}: этап review_time"
-    if record["label"]:
-        first += f", метка «{record['label']}»"
-    screen = record["screen_seconds"]
-    page = record["page_seconds"]
-    return "\n".join(
-        [
-            first,
-            f"Значений: {record['values']}",
-            f"Экран: {format_duration(screen)} ({screen} с), "
-            f"{record['screen_per_value']:.1f} с на значение",
-            f"Страница очереди: {format_duration(page)} ({page} с), "
-            f"{record['page_per_value']:.1f} с на значение",
-            f"Отношение экран/страница: {record['ratio']:.2f}",
-        ]
-    )

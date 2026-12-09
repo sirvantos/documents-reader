@@ -57,7 +57,7 @@ def test_guard_lets_values_below_the_first_line_pass(db, checked) -> None:  # ty
 
 
 QUESTION = "Сколько договоров с ООО «Бета» по договору К-21/2026 на 1 200 000?"
-MODEL_SECRET = "подписант договора К-21/2026 от ООО «Бета»"
+MODEL_SECRET = "подписант договора К-21/2026 от ООО «Бета»"  # noqa: S105 — not a password: marker text that must stay out of the output
 TABLES = ("document", "field_value", "field_status", "field_decision", "run", "gold_field")
 
 ANSWERS = {

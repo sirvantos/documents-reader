@@ -87,7 +87,7 @@ def test_without_test_database_refused(synthetic, spies, capsys) -> None:
 
 def test_non_loopback_model_address_refused(synthetic, spies, capsys) -> None:
     code = record_answers.main(
-        [], synthetic_dir=synthetic, env=_env(DOCREADER_RECORD_BASE_URL="http://10.0.0.5:8080/v1")
+        [], synthetic_dir=synthetic, env=_env(DOCREADER_RECORD_BASE_URL="http://10.0.0.5:8080/v1")  # noqa: DR101 — чужой адрес, который защита должна отклонить
     )
     assert code == 2
     assert "принцип I" in capsys.readouterr().err

@@ -32,15 +32,15 @@ documents. The summary may be sent to the agent.
 
 from __future__ import annotations
 
-import argparse
 import re
 import statistics
 import sys
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
+
+from _common import run_survey
 
 from docreader.extraction_text import APPENDIX_LINE  # one rule for survey and work
 
@@ -361,34 +361,14 @@ def load_documents(conn: Any) -> list[DocFields]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Обзор полей прототипа (фича 05): только цифры.")
-    parser.parse_args(argv)
-
-    from docreader import db
-    from docreader.config import load_settings
-    from docreader.errors import EnvironmentProblem, UserError
-
-    try:
-        settings = load_settings()
-        conn = db.connect(settings)
-        db.ensure_schema_current(conn)
-        docs = load_documents(conn)
-    except (EnvironmentProblem, UserError) as exc:
-        print(f"\nОстановлено: {exc}", file=sys.stderr)
-        return 1
-    lines = [
+    return run_survey(
+        "fields",
         "Обзор полей прототипа, фича 05 — только цифры (версия 2)",
-        f"Дата: {datetime.now().isoformat(timespec='minutes')}",
-        "",
-        *summary_lines(docs),
-    ]
-    text = "\n".join(lines) + "\n"
-    reports = settings.data_dir / "reports"
-    reports.mkdir(parents=True, exist_ok=True)
-    target = reports / f"survey-fields-{datetime.now():%Y%m%d-%H%M%S}.txt"
-    target.write_text(text, encoding="utf-8")
-    print("\n" + text + f"\nСохранено: {target}\nЭтот текст можно отправить агенту.")
-    return 0
+        load_documents,
+        summary_lines,
+        description="Обзор полей прототипа (фича 05): только цифры.",
+        argv=argv,
+    )
 
 
 if __name__ == "__main__":

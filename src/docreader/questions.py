@@ -17,9 +17,9 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import psycopg
-from psycopg.types.json import Jsonb
 
-from docreader import catalog, textnorm
+from docreader import catalog, db, gold, registry, textnorm
+from docreader.config import inside_data_dir, relative_label
 from docreader.errors import UserError
 from docreader.ids import format_clause_id, format_document_id, parse_clause_id, parse_document_id
 
@@ -332,13 +332,12 @@ def current_sha256(conn: psycopg.Connection) -> str:
 
 
 def composition(conn: psycopg.Connection) -> Composition:
-    row = conn.execute(
+    row = db.fetch_row(conn.execute(
         "SELECT count(*), count(*) FILTER (WHERE kind = 'text'), "
         "count(*) FILTER (WHERE kind = 'table'), count(*) FILTER (WHERE kind = 'both'), "
         "count(*) FILTER (WHERE NOT has_answer), count(*) FILTER (WHERE false_premise), "
         "count(*) FILTER (WHERE has_answer AND cardinality(clause_keys) = 0) FROM gold_question"
-    ).fetchone()
-    assert row is not None
+    ))
     return Composition(*row)
 
 
@@ -354,14 +353,6 @@ def composition_warnings(c: Composition) -> list[str]:
                         "docreader eval questions clauses --answers ФАЙЛ.json "
                         "--questions ФАЙЛ.toml")
     return warnings
-
-
-def source_name(path: Path, data_dir: Path) -> str:
-    """The path relative to the data folder when inside it, else the file name."""
-    try:
-        return path.resolve().relative_to(data_dir.resolve()).as_posix()
-    except ValueError:
-        return path.name
 
 
 def _problems(
@@ -403,12 +394,12 @@ def load_questions(
             parsed_files.append((path, raw, parse_question_file(raw.decode("utf-8"))))
         except (ValueError, UnicodeDecodeError) as exc:
             raise UserError(f"Файл {path.name}: {exc}") from None
-    documents = {r[0] for r in conn.execute("SELECT id FROM document").fetchall()}
+    documents = set(registry.document_ids(conn))
     clauses = {(r[0], r[1]) for r in conn.execute("SELECT document_id, key FROM clause")}
     results: list[FileLoad] = []
     conflicts: list[Conflict] = []
     for path, raw, parsed in parsed_files:
-        name = source_name(path, data_dir)
+        name = relative_label(path, data_dir)
         good, bad = _problems(parsed.questions, documents, clauses)
         errors = [QuestionError(n, r) for n, r in parsed.errors] + bad
         errors.sort(key=lambda e: e.number)
@@ -417,12 +408,10 @@ def load_questions(
             replaced = conn.execute(
                 "DELETE FROM gold_question WHERE source_file = %s", (name,)
             ).rowcount
-            load_id = conn.execute(
-                "INSERT INTO gold_load (kind, file_name, file_sha256, gold_sha256, counts) "
-                "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-                ("questions", name, hashlib.sha256(raw).hexdigest(), "0" * 64,
-                 Jsonb({"loaded": len(good), "replaced": replaced, "errors": len(errors)})),
-            ).fetchone()[0]  # type: ignore[index]
+            load_id = gold.start_load(
+                conn, kind="questions", file_name=name, file_bytes=raw,
+                counts={"loaded": len(good), "replaced": replaced, "errors": len(errors)},
+            )
             for q in good:
                 key = q.key
                 old = conn.execute(
@@ -445,8 +434,7 @@ def load_questions(
                     (key, q.document_id, q.text, q.kind.value, q.has_answer, q.false_premise,
                      list(q.expected), list(q.clause_keys), file_origin.value, name, load_id),
                 )
-            conn.execute("UPDATE gold_load SET gold_sha256 = %s WHERE id = %s",
-                         (current_sha256(conn), load_id))
+            gold.finish_load(conn, load_id, current_sha256(conn))
         results.append(FileLoad(name, len(good), replaced, errors))
     comp = composition(conn)
     return QuestionsReport(results, comp, composition_warnings(comp), conflicts,
@@ -480,10 +468,9 @@ def _stamp() -> str:
 def _output_path(data_dir: Path, out: Path | None, default_name: str) -> Path:
     """Where a new file goes: inside the data folder, never over an existing file."""
     path = out if out is not None else data_dir / "questions" / default_name
-    resolved = path.resolve()
     try:
-        resolved.relative_to(data_dir.resolve())
-    except ValueError:
+        resolved = inside_data_dir(path, data_dir, allow_root=True)
+    except UserError:
         raise UserError("Файл можно записать только в папку данных") from None
     if out is None:  # a generated name never collides: a counter is added
         stem, suffix, counter = path.stem, path.suffix, 1
@@ -500,10 +487,6 @@ def _write_new(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as handle:  # "x": never over an existing file
         handle.write(content)
-
-
-def _relative(path: Path, data_dir: Path) -> str:
-    return path.resolve().relative_to(data_dir.resolve()).as_posix()
 
 
 def question_text(field_name: str) -> str:
@@ -553,10 +536,7 @@ def generate_questions(
         entries.append(({"text": question_text(field_name),
                          "answer": format_clause_id(doc, clause), "contains": [norms[0]]}, None))
         with_answer += 1
-        try:
-            kind = catalog.field(field_name).kind
-        except KeyError:
-            continue
+        kind = catalog.field(field_name).kind  # a missing field is a program error: KeyError
         if kind in (catalog.CatalogKind.AMOUNT, catalog.CatalogKind.DATE):
             candidates.append((doc, field_name))
     clauses = {(d, f): c for d, f, _s, _t, _n, c in rows}
@@ -578,7 +558,7 @@ def generate_questions(
         }, None))
     entries += premises
     _write_new(path, _write_set("generated", entries))
-    return GenerateReport(_relative(path, data_dir), with_answer, no_answer, len(premises),
+    return GenerateReport(relative_label(path, data_dir), with_answer, no_answer, len(premises),
                           max(0, false_premise - len(premises)),
                           max(0, MIN_WITHOUT_ANSWER - no_answer))
 
@@ -649,4 +629,4 @@ def propose_clauses(
         entries.append((changed, PROPOSAL_COMMENT))
     origin = parsed.origin.value if parsed.origin else None
     _write_new(path, _write_set(origin, entries))
-    return ClausesReport(_relative(path, data_dir), without, proposed, without - proposed)
+    return ClausesReport(relative_label(path, data_dir), without, proposed, without - proposed)

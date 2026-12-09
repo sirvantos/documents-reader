@@ -17,7 +17,7 @@ from tests.integration.process_fixtures import install_fakes, make_folder
 
 NAMES = ["Договор_Ромашка_Лютик.pdf", "Соглашение_Незабудка.pdf", "Скан_Подснежник.pdf"]
 REJECTED = "Смета_Василёк.txt"
-SECRET = "ТАЙНАЯ_ФРАЗА_ИЗ_ДОГОВОРА"
+SECRET = "ТАЙНАЯ_ФРАЗА_ИЗ_ДОГОВОРА"  # noqa: S105 — not a password: marker text that must stay out of the output
 
 
 def forbidden_words() -> list[str]:

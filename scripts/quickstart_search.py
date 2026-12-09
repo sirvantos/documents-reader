@@ -21,24 +21,22 @@ import json
 import os
 import statistics
 import sys
-import tomllib
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from docreader import embedding, reranker, search
-from docreader.config import load_settings
+import _common
+from _common import QuestionsFileError, read_env
+
+from docreader import embedding, numwords, reranker, search
+from docreader.config import load_settings, output_folder
 from docreader.db import connect
 from docreader.errors import EnvironmentProblem, UserError
 from docreader.ids import format_clause_id, format_document_id, parse_clause_id
 from docreader.ranking import VariantStats, decide
 from docreader.runs import code_version
-
-
-class QuestionsFileError(Exception):
-    """The questions file cannot be used at all (exit 1); never holds a question."""
 
 
 @dataclass(frozen=True)
@@ -93,18 +91,6 @@ class Summary:
         return decide(self.off, self.on)
 
 
-def read_env(path: Path) -> dict[str, str]:
-    """KEY=VALUE lines of an env file (comments and blank lines skipped)."""
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip().removeprefix("export ").strip()] = value.strip().strip("'\"")
-    return values
-
-
 def _question(number: int, entry: Any) -> Question:
     """One entry of the file; a reading error is kept in the question, not raised."""
     if not isinstance(entry, dict):
@@ -134,18 +120,7 @@ def _question(number: int, entry: Any) -> Question:
 
 def read_questions(path: Path) -> list[Question]:
     """The questions of the TOML file, numbered from 1."""
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise QuestionsFileError(f"нет файла с вопросами {path}") from exc
-    try:
-        data = tomllib.loads(raw)
-    except tomllib.TOMLDecodeError as exc:
-        raise QuestionsFileError(f"файл вопросов {path} — не TOML") from exc
-    entries = data.get("question")
-    if not isinstance(entries, list) or not entries:
-        raise QuestionsFileError("в файле нет ни одного вопроса")
-    return [_question(i, entry) for i, entry in enumerate(entries, start=1)]
+    return _common.read_questions(path, _question)
 
 
 def place_of(clause_ids: Sequence[str], answer: str) -> int | None:
@@ -174,7 +149,7 @@ def _plural(n: int) -> str:
 
 
 def _s(value: float | None) -> str:
-    return "—" if value is None else f"{value:.2f}".replace(".", ",")
+    return "—" if value is None else numwords.decimal_comma(value, 2)
 
 
 def _place(value: int | None) -> str:
@@ -293,7 +268,7 @@ def _measure(argv_questions: list[Question]) -> Summary:
             seq, key = parse_clause_id(q.answer)
             doc = format_document_id(seq)
             current = conn.execute(
-                "SELECT 1 FROM passage p JOIN document_text t ON t.document_id = p.document_id"
+                "SELECT 1 FROM passage p JOIN document_text t ON t.document_id = p.document_id"  # noqa: S608 — only the constant search.CURRENT_PASSAGE is inserted
                 f" WHERE {search.CURRENT_PASSAGE} AND p.document_id = %s AND p.clause_key = %s",
                 (doc, key),
             ).fetchone()
@@ -305,12 +280,18 @@ def _measure(argv_questions: list[Question]) -> Summary:
                 continue
             try:
                 off = search.search(
-                    conn, settings, q.text, document_id=doc, rerank=False,
-                    results=cfg.rerank_candidates, embedder=embedder,
+                    conn, settings, q.text,
+                    search.SearchOptions(
+                        document_id=doc, rerank=False,
+                        results=cfg.rerank_candidates, embedder=embedder,
+                    ),
                 )
                 on = search.search(
-                    conn, settings, q.text, document_id=doc, rerank=True,
-                    results=cfg.rerank_candidates, embedder=embedder, reranker=ranker,
+                    conn, settings, q.text,
+                    search.SearchOptions(
+                        document_id=doc, rerank=True, results=cfg.rerank_candidates,
+                        embedder=embedder, reranker=ranker,
+                    ),
                 )
             except UserError as exc:
                 rows.append(Row(q.number, q.answer, None, None, None, None, str(exc), q.source))
@@ -348,9 +329,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.env_file:
             os.environ.update(read_env(Path(args.env_file)))
+        output_folder(questions_path.parent)  # the summary goes next to it (F-002)
         questions = read_questions(questions_path)
         summary = _measure(questions)
-    except QuestionsFileError as exc:
+    except (QuestionsFileError, UserError) as exc:
         print(exc, file=sys.stderr)
         return 1
     except EnvironmentProblem as exc:

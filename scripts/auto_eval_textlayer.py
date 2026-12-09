@@ -242,7 +242,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     from docreader import db, ocr_engines
-    from docreader.config import load_settings
+    from docreader.config import copy_file, load_settings
     from docreader.errors import EnvironmentProblem
     from docreader.pdfpages import open_pdf
 
@@ -266,7 +266,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if doc_id not in open_docs:
                 for pdf in open_docs.values():
                     pdf.close()
-                open_docs = {doc_id: open_pdf(settings.data_dir / copy_path)}
+                open_docs = {doc_id: open_pdf(copy_file(settings, copy_path))}
             results.append(measure(conn, settings, engine, open_docs[doc_id], doc_id, page))
             print(f"  {doc_id} стр. {page} ({i}/{len(pages)}) {results[-1].seconds:.1f} с",
                   file=sys.stderr, flush=True)
