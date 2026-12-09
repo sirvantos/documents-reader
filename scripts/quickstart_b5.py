@@ -54,7 +54,7 @@ class Stop(Exception):
 
 def uv(env_file: str, *args: str, prefix: Sequence[str] = ()) -> subprocess.CompletedProcess:
     command = [*prefix, "uv", "run", "--group", "ocr", "--env-file", env_file, *args]
-    return subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603 — до обзора (фича 15)
+    return subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603 — fixed program uv, argv list, no shell; arguments from the analyst's command line (F-012)
 
 
 def docreader(env_file: str, *args: str, prefix: Sequence[str] = ()) -> tuple[float, str]:

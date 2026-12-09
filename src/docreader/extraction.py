@@ -193,12 +193,18 @@ def _extract_document(
         reason = _error_reason(exc)
         results = verify.failed_results(reason)
         state = State.FAILED
+        sha = None
         try:
             sha = conn.execute(
                 "SELECT text_sha256 FROM document_text WHERE document_id = %s", (doc_id,)
             ).fetchone()
-            store_document(conn, doc_id, results, state, reason, run_id, sha[0] if sha else "")
-        except Exception:  # last resort: record only the stage state
+            if sha is not None:
+                store_document(conn, doc_id, results, state, reason, run_id, sha[0])
+        except Exception as store_exc:  # last resort: record only the stage state
+            reason = f"{reason}; запись результатов не удалась: {type(store_exc).__name__}"
+            results = verify.failed_results(reason)
+            sha = None
+        if sha is None:  # no stored text, or the write failed: only the stage state
             with conn.transaction():
                 stages.set_state(conn, doc_id, Stage.EXTRACTION, State.FAILED, reason, run_id)
     result.documents.append(_summary(doc_id, _catalog_order(results), state, reason, seconds))

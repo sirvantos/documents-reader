@@ -536,10 +536,7 @@ def generate_questions(
         entries.append(({"text": question_text(field_name),
                          "answer": format_clause_id(doc, clause), "contains": [norms[0]]}, None))
         with_answer += 1
-        try:
-            kind = catalog.field(field_name).kind
-        except KeyError:
-            continue
+        kind = catalog.field(field_name).kind  # a missing field is a program error: KeyError
         if kind in (catalog.CatalogKind.AMOUNT, catalog.CatalogKind.DATE):
             candidates.append((doc, field_name))
     clauses = {(d, f): c for d, f, _s, _t, _n, c in rows}

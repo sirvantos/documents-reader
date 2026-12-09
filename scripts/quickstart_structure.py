@@ -55,7 +55,7 @@ def docreader(env_file: str, *args: str) -> tuple[float, subprocess.CompletedPro
     """Run `docreader` through uv with the env file; seconds and the finished process."""
     command = ["uv", "run", "--env-file", env_file, "docreader", *args]
     started = time.monotonic()
-    result = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603 — до обзора (фича 15)
+    result = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603 — fixed program uv, argv list, no shell; arguments from the analyst's command line (F-012)
     return time.monotonic() - started, result
 
 

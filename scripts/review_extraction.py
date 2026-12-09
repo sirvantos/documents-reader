@@ -106,9 +106,11 @@ def _amount(value: str | None) -> Decimal | None:
 
 def vat_hint(without_vat: str | None, with_vat: str | None) -> str | None:
     """A hint when the price with VAT is not the price without VAT at 20% or 22%."""
+    if not without_vat or not with_vat:
+        return None  # an amount is missing: nothing to say
     a, b = _amount(without_vat), _amount(with_vat)
     if a is None or b is None:
-        return None
+        return "значение суммы не разобрано как число — проверьте обе суммы"
     if any(abs(a * rate - b) <= VAT_TOLERANCE for rate in VAT_RATES):
         return None
     return "цена с НДС не равна цене без НДС × 1,20 или × 1,22 — проверьте обе суммы"

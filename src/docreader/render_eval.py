@@ -522,6 +522,8 @@ def render_eval_compare_text(report: CompareReport) -> str:
             continue
         lines.append(f"  {title}: {len(items)}")
         lines += [f"    {i.case_key}: {i.before} → {i.after}" for i in items]
+    if c.unknown:
+        lines.append(f"  не сравнено: {c.unknown} (неизвестный исход)")
     return "\n".join(lines)
 
 
@@ -537,6 +539,7 @@ def render_eval_compare_json(report: CompareReport) -> str:
         "worse": _changes_json(c.worse),
         "outside": _changes_json(c.outside),
         "by_gold": _changes_json(c.by_gold),
+        "unknown": c.unknown,
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
 

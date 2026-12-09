@@ -263,6 +263,7 @@ def _clockwise(image: Any, turn: int) -> Any:
 
 def _main_image(page: Any) -> tuple[tuple[int, int] | None, float | None, int | None, tuple]:
     """Pixels, dpi, bits per pixel and filters of the largest image on the page."""
+    import pypdfium2
     import pypdfium2.raw as pdfium_c
 
     from docreader.pdfpages import MAX_OBJECT_DEPTH
@@ -280,7 +281,7 @@ def _main_image(page: Any) -> tuple[tuple[int, int] | None, float | None, int | 
     dpi = (meta.horizontal_dpi + meta.vertical_dpi) / 2 or None
     try:
         filters = tuple(obj.get_filters())
-    except Exception:
+    except (pypdfium2.PdfiumError, UnicodeDecodeError):  # a filter list pdfium cannot give: empty
         filters = ()
     return (meta.width, meta.height), dpi, meta.bits_per_pixel, filters
 

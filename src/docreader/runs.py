@@ -16,7 +16,7 @@ from docreader.db import fetch_row
 
 @functools.lru_cache(maxsize=1)
 def code_version() -> str:
-    """Return `git describe --always --dirty` for the package, or the package version."""
+    """`git describe --always --dirty` for the package; without git `<package version>+nogit`."""
     try:
         result = subprocess.run(
             ["git", "describe", "--always", "--dirty"],  # noqa: S607 — fixed program git, no input in the arguments
@@ -29,7 +29,7 @@ def code_version() -> str:
             return result.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         pass
-    return importlib.metadata.version("docreader")
+    return f"{importlib.metadata.version('docreader')}+nogit"  # git missing or failed
 
 
 def start_run(

@@ -289,13 +289,17 @@ class CheckLoadReport:
 def _build_cards(settings: Settings, build: object) -> list[dict[str, Any]]:
     """The cards of the build the answers name, from `checks/queue-…/cards.json`."""
     root = settings.data_dir / "checks"
+    broken: Path | None = None  # a broken older queue must not hide the build in a newer one
     for path in sorted(root.glob("queue-*/cards.json")) if root.is_dir() else []:
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except ValueError:
+            broken = broken or path
             continue
         if doc.get("format") == CARDS_FORMAT and doc.get("build") == build:
             return list(doc["cards"])
+    if broken is not None:
+        raise UserError(f"файл карточек {broken.parent.name}/{broken.name} не читается")
     raise UserError(
         f"Сборка очереди «{build}» не найдена в папке данных (checks/queue-…): "
         "соберите очередь заново — docreader check queue"
