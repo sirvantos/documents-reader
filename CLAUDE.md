@@ -166,7 +166,7 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
 - A failure found on real data is fixed test-first on synthetic data: first a
   generator case in `tests/synthetic/` that reproduces the pattern in abstract form
   (no real text, names or numbers) and a test that fails on it, then the fix.
-- `scripts/check.sh` runs the tests, ruff and mypy; it must pass before a task is
+- `scripts/check.sh` runs the tests, ruff, mypy and codecheck; it must pass before a task is
   marked `[X]`.
 
 ## Project rules
@@ -204,6 +204,16 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
 - `uv run ruff check .` and `uv run mypy` — linter and type checker; both must pass
   before a task is marked `[X]` (constitution «Порядок работы», «Правила кода» in
   `docs/tech-context.md`). `docker compose run --rm lint` runs both in a container.
+- `uv run python scripts/codecheck.py [--exceptions] [--duplicates]` — the project's own checks
+  (feature 15: DR101–DR106 privacy and network guards, DR201 duplicates over
+  `duplicate_tokens`, DR301 exceptions without a code or reason); part of `scripts/check.sh`;
+  `--exceptions` lists every exception with its reason, `--duplicates` the duplicate pairs and
+  their share. It reads only code, so its output may be sent to the agent.
+- `uv run python scripts/compare_outputs.py --snapshot FILE | --compare FILE [--repo PATH]` — the
+  outputs of 161 commands without models on synthetic data, in a throwaway `docreader_test_*`
+  database and data dir (needs `DOCREADER_TEST_DATABASE_URL`'s role with CREATEDB); `--snapshot`
+  writes them, `--compare` reports differences against a snapshot; `--repo` runs another checkout
+  (a base worktree). Dev server; used to prove behaviour unchanged (feature 15, FR-009).
 - `uv run docreader --help` — the CLI. It needs `DOCREADER_DATA_DIR` (outside the
   repository) and optionally `DOCREADER_DATABASE_URL` (default `postgresql:///docreader`,
   local only). All variables are described in `.env.example`; each machine keeps its
