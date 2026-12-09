@@ -280,12 +280,18 @@ def _measure(argv_questions: list[Question]) -> Summary:
                 continue
             try:
                 off = search.search(
-                    conn, settings, q.text, document_id=doc, rerank=False,
-                    results=cfg.rerank_candidates, embedder=embedder,
+                    conn, settings, q.text,
+                    search.SearchOptions(
+                        document_id=doc, rerank=False,
+                        results=cfg.rerank_candidates, embedder=embedder,
+                    ),
                 )
                 on = search.search(
-                    conn, settings, q.text, document_id=doc, rerank=True,
-                    results=cfg.rerank_candidates, embedder=embedder, reranker=ranker,
+                    conn, settings, q.text,
+                    search.SearchOptions(
+                        document_id=doc, rerank=True, results=cfg.rerank_candidates,
+                        embedder=embedder, reranker=ranker,
+                    ),
                 )
             except UserError as exc:
                 rows.append(Row(q.number, q.answer, None, None, None, None, str(exc), q.source))

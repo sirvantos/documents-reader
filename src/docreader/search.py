@@ -234,21 +234,30 @@ def _rerank_stopped(exc: Exception) -> EnvironmentProblem:
     return EnvironmentProblem(f"{text[:1].upper()}{text[1:]} — поиск остановлен")
 
 
+@dataclass(frozen=True)
+class SearchOptions:
+    """Per-call options of `search`; the models are injected by tests and measurements."""
+
+    document_id: str | None = None
+    rerank: bool | None = None
+    results: int | None = None
+    embedder: embedding.Embedder | None = None
+    reranker: Any = None
+
+
 def search(
     conn: psycopg.Connection,
     settings: Settings,
     query: str,
-    *,
-    document_id: str | None = None,
-    rerank: bool | None = None,
-    results: int | None = None,
-    embedder: embedding.Embedder | None = None,
-    reranker: Any = None,
+    options: SearchOptions | None = None,
 ) -> SearchResult:
     """Hybrid search: BM25 over word forms + vector search, fused by RRF (research R-1..R-4).
 
     Writes nothing. Errors and warnings never carry the query or contract text.
     """
+    opts = options if options is not None else SearchOptions()
+    document_id, rerank, results = opts.document_id, opts.rerank, opts.results
+    embedder, reranker = opts.embedder, opts.reranker
     if not query.strip():
         raise UserError("Пустой запрос — введите слова для поиска")
     cfg = settings.search

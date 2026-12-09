@@ -21,7 +21,8 @@ def indexed(cli, tmp_path, use_embedder):
 
 def hits_of(db, document_id: str | None, *, without_preamble: bool) -> list[search.Hit]:
     result = search.search(
-        db, load_settings(), "срок оплаты", document_id=document_id, rerank=False, results=30
+        db, load_settings(), "срок оплаты",
+        search.SearchOptions(document_id=document_id, rerank=False, results=30),
     )
     hits = list(result.hits)
     if without_preamble:

@@ -289,6 +289,120 @@ def out_of_range_text(page_count: int, asked: int) -> str:
     return f"Страниц в документе: {page_count}; страницы {asked} нет."
 
 
+@dataclass(frozen=True)
+class _Placed:
+    """Where the quote landed: the shown page, its marked lines, and the part and place counters."""
+
+    shown: int
+    highlighted: Sequence[int]
+    text_sha256: str
+    part: int
+    parts: int
+    place: int
+    places: int
+
+
+def _place_in_text(
+    conn: psycopg.Connection, request: PageRequest, asked: int | None, notes: list[Note]
+) -> _Placed:
+    """Locate the quote in the stored text and pick the page; appends its notes to `notes`."""
+    doc = request.document_id
+    text_row = conn.execute(
+        "SELECT text, text_sha256 FROM document_text WHERE document_id = %s", (doc,)
+    ).fetchone()
+    highlighted: Sequence[int] = ()
+    part, parts, place, places = 1, 0, 1, 0
+    if text_row is None:
+        shown = asked or 1
+        notes.append(Note(
+            "not_read",
+            "Документ ещё не прочитан: страницы показаны без выделения."
+            f" Прочитать: `docreader read {doc}`.",
+        ))
+        return _Placed(shown, highlighted, "", part, parts, place, places)
+    text, text_sha256 = text_row
+    quote = request.quote
+    stale = (
+        quote is not None and quote.start is not None and quote.text_sha256 is not None
+        and quote.text_sha256 != text_sha256
+    )
+    if stale:
+        notes.append(Note("stale", _STALE))
+    if quote is not None and quote.end is not None and stale and quote.end > len(text):
+        shown = asked or request.open_page or 1
+    else:
+        spans = [
+            (int(a), int(b), int(c), int(d))
+            for a, b, c, d in conn.execute(
+                "SELECT start, end_, page_number, line_index FROM text_span"
+                " WHERE document_id = %s ORDER BY start",
+                (doc,),
+            )
+        ]
+        page_lines = {
+            int(pg): {int(line["i"]) for line in lines}
+            for pg, lines in conn.execute(
+                "SELECT page_number, lines FROM page_text WHERE document_id = %s", (doc,)
+            )
+        }
+        places_in_text: list[tuple[int, int]] | None
+        if quote is None:
+            places_in_text = None
+        elif quote.phrase is not None:
+            places_in_text = list(textnorm.locate(text, quote.phrase))
+            if not places_in_text:  # a typed phrase in another case (Б1, 2026-11-30)
+                places_in_text = _locate_ignoring_case(text, quote.phrase)
+                if places_in_text:
+                    notes.append(Note("case_ignored", CASE_IGNORED))
+        else:
+            assert quote.start is not None and quote.end is not None
+            places_in_text = [(quote.start, quote.end)]
+        placement = place_quote(
+            places_in_text, spans, page_lines, text, place=request.place,
+            part=request.part, page=asked, open_page=request.open_page,
+        )
+        shown = placement.page
+        highlighted = placement.lines.get(shown, ())
+        notes.extend(placement.notes)
+        parts, places = len(placement.parts), placement.places
+        part = request.part if parts else 1
+        place = request.place if places else 1
+    return _Placed(shown, highlighted, text_sha256, part, parts, place, places)
+
+
+def _page_image(
+    conn: psycopg.Connection,
+    settings: Settings,
+    doc: str,
+    copy_path: str,
+    placed: _Placed,
+    image_dir: Path,
+) -> Path:
+    """The cached image of the shown page, drawn on first use."""
+    shown, highlighted = placed.shown, placed.highlighted
+    rotation, boxes = pageimage.line_boxes(conn, doc, shown, highlighted)
+    turn_row = conn.execute(
+        "SELECT turn FROM page_recognition WHERE document_id = %s AND page_number = %s",
+        (doc, shown),
+    ).fetchone()
+    turn = int(turn_row[0]) if turn_row is not None else 0
+    key = _image_key(placed.text_sha256, highlighted, turn, rotation)
+    image_dir.mkdir(parents=True, exist_ok=True)
+    path = image_dir / f"{doc}-p{shown}-{key}.png"
+    if not path.exists():
+        temporary = path.with_suffix(".tmp.png")
+        with _PDFIUM_LOCK:
+            pdf = pdfpages.open_pdf(copy_file(settings, copy_path))
+            try:
+                pageimage.render_page(
+                    pdf, shown, rotation, boxes, temporary, dpi=pageimage.DPI, turn=turn
+                )
+            finally:
+                pdf.close()
+        os.replace(temporary, path)
+    return path
+
+
 def open_view(
     conn: psycopg.Connection,
     settings: Settings,
@@ -322,96 +436,17 @@ def open_view(
             "page_out_of_range", out_of_range_text(page_count, asked)
         ))
         asked = request.open_page or 1
-    text_row = conn.execute(
-        "SELECT text, text_sha256 FROM document_text WHERE document_id = %s", (doc,)
-    ).fetchone()
-    highlighted: Sequence[int] = ()
-    part, parts, place, places = 1, 0, 1, 0
-    if text_row is None:
-        shown = asked or 1
-        notes.append(Note(
-            "not_read",
-            "Документ ещё не прочитан: страницы показаны без выделения."
-            f" Прочитать: `docreader read {doc}`.",
-        ))
-        text_sha256 = ""
-    else:
-        text, text_sha256 = text_row
-        quote = request.quote
-        stale = (
-            quote is not None and quote.start is not None and quote.text_sha256 is not None
-            and quote.text_sha256 != text_sha256
-        )
-        if stale:
-            notes.append(Note("stale", _STALE))
-        if quote is not None and quote.end is not None and stale and quote.end > len(text):
-            shown = asked or request.open_page or 1
-        else:
-            spans = [
-                (int(a), int(b), int(c), int(d))
-                for a, b, c, d in conn.execute(
-                    "SELECT start, end_, page_number, line_index FROM text_span"
-                    " WHERE document_id = %s ORDER BY start",
-                    (doc,),
-                )
-            ]
-            page_lines = {
-                int(pg): {int(line["i"]) for line in lines}
-                for pg, lines in conn.execute(
-                    "SELECT page_number, lines FROM page_text WHERE document_id = %s", (doc,)
-                )
-            }
-            places_in_text: list[tuple[int, int]] | None
-            if quote is None:
-                places_in_text = None
-            elif quote.phrase is not None:
-                places_in_text = list(textnorm.locate(text, quote.phrase))
-                if not places_in_text:  # a typed phrase in another case (Б1, 2026-11-30)
-                    places_in_text = _locate_ignoring_case(text, quote.phrase)
-                    if places_in_text:
-                        notes.append(Note("case_ignored", CASE_IGNORED))
-            else:
-                assert quote.start is not None and quote.end is not None
-                places_in_text = [(quote.start, quote.end)]
-            placement = place_quote(
-                places_in_text, spans, page_lines, text, place=request.place,
-                part=request.part, page=asked, open_page=request.open_page,
-            )
-            shown = placement.page
-            highlighted = placement.lines.get(shown, ())
-            notes.extend(placement.notes)
-            parts, places = len(placement.parts), placement.places
-            part = request.part if parts else 1
-            place = request.place if places else 1
-    rotation, boxes = pageimage.line_boxes(conn, doc, shown, highlighted)
-    turn_row = conn.execute(
-        "SELECT turn FROM page_recognition WHERE document_id = %s AND page_number = %s",
-        (doc, shown),
-    ).fetchone()
-    turn = int(turn_row[0]) if turn_row is not None else 0
-    key = _image_key(text_sha256, highlighted, turn, rotation)
-    image_dir.mkdir(parents=True, exist_ok=True)
-    path = image_dir / f"{doc}-p{shown}-{key}.png"
-    if not path.exists():
-        temporary = path.with_suffix(".tmp.png")
-        with _PDFIUM_LOCK:
-            pdf = pdfpages.open_pdf(copy_file(settings, copy_path))
-            try:
-                pageimage.render_page(
-                    pdf, shown, rotation, boxes, temporary, dpi=pageimage.DPI, turn=turn
-                )
-            finally:
-                pdf.close()
-        os.replace(temporary, path)
+    placed = _place_in_text(conn, request, asked, notes)
+    path = _page_image(conn, settings, doc, copy_path, placed, image_dir)
     return PageView(
         document_id=doc,
-        page=shown,
+        page=placed.shown,
         page_count=page_count,
         image=path,
-        highlighted=tuple(highlighted),
-        part=part,
-        parts=parts,
-        place=place,
-        places=places,
+        highlighted=tuple(placed.highlighted),
+        part=placed.part,
+        parts=placed.parts,
+        place=placed.place,
+        places=placed.places,
         notes=tuple(notes),
     )

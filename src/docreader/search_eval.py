@@ -108,12 +108,18 @@ def measure_search(
             if not q.participates:
                 continue
             off = search.search(
-                conn, settings, q.text, document_id=q.document_id, rerank=False,
-                results=cfg.rerank_candidates, embedder=embedder,
+                conn, settings, q.text,
+                search.SearchOptions(
+                    document_id=q.document_id, rerank=False,
+                    results=cfg.rerank_candidates, embedder=embedder,
+                ),
             )
             on = search.search(
-                conn, settings, q.text, document_id=q.document_id, rerank=True,
-                results=cfg.rerank_candidates, embedder=embedder, reranker=ranker,
+                conn, settings, q.text,
+                search.SearchOptions(
+                    document_id=q.document_id, rerank=True, results=cfg.rerank_candidates,
+                    embedder=embedder, reranker=ranker,
+                ),
             )
             found[EvalStage.SEARCH_PLAIN][q.key] = [h.clause_id for h in off.hits]
             found[EvalStage.SEARCH_RERANK][q.key] = [h.clause_id for h in on.hits]

@@ -168,7 +168,7 @@ def test_results_option_bounds(cli, indexed, value: str) -> None:
 
 
 def test_function_gives_the_cli_list(cli, db, indexed) -> None:
-    result = search.search(db, load_settings(), "срок оплаты", rerank=False)
+    result = search.search(db, load_settings(), "срок оплаты", search.SearchOptions(rerank=False))
     assert [h.clause_id for h in result.hits] == ids(run(cli, "срок оплаты"))
     assert result.reranked is False and result.document_id is None
 
@@ -277,7 +277,9 @@ def test_document_with_fewer_passages_than_results(cli, db, indexed) -> None:
 
 
 def test_function_with_document(cli, db, indexed) -> None:
-    result = search.search(db, load_settings(), "оплата", document_id="D-0001", rerank=False)
+    result = search.search(
+        db, load_settings(), "оплата", search.SearchOptions(document_id="D-0001", rerank=False)
+    )
     assert result.document_id == "D-0001"
     assert all(h.clause_id.startswith("D-0001/") for h in result.hits)
 

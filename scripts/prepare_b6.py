@@ -30,7 +30,7 @@ import statistics
 import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -361,7 +361,23 @@ def _load_candidates(conn: Any, settings: Any) -> tuple[list[Candidate], dict]:
     return candidates, lines_by_page
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+@dataclass
+class _Plan:
+    """What `main` decided to write: the chosen pages and the open connections."""
+
+    conn: Any
+    settings: Any
+    folder: Path
+    eval_pages: list[Candidate]
+    flag_pages: list[Candidate]
+    box_pages: list[Candidate]
+    lines_by_page: dict
+    engine: Any
+    purposes: dict[tuple[str, int], list[str]]
+    chosen: dict[tuple[str, int], Candidate]
+
+
+def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Подготовка ручной проверки Б6 (T053).")
     parser.add_argument("--folder", help="папка замера (по умолчанию <папка данных>/ocr-eval)")
     parser.add_argument("--pages", type=int, default=20, help="страниц на выверку (20)")
@@ -371,136 +387,175 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--no-engine", action="store_true", help=f"не сравнивать с {COMPARE_DPI} dpi"
     )
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
 
-    from PIL import ImageDraw
 
+def _make_plan(args: argparse.Namespace) -> _Plan:
+    """Open the database, choose the pages, load the engine (`Stop` / `EnvironmentProblem`)."""
     from docreader import db
-    from docreader.config import copy_file, inside_data_dir, load_settings
-    from docreader.errors import EnvironmentProblem, UserError
-    from docreader.ocr import render_page
-    from docreader.pdfpages import open_pdf
+    from docreader.config import inside_data_dir, load_settings
+    from docreader.errors import UserError
 
+    settings = load_settings()
+    folder = Path(args.folder) if args.folder else settings.data_dir / "ocr-eval"
     try:
-        settings = load_settings()
-        folder = Path(args.folder) if args.folder else settings.data_dir / "ocr-eval"
-        try:
-            inside_data_dir(folder, settings.data_dir, allow_root=True)
-        except UserError:
-            raise Stop("папка замера должна лежать в папке данных (там реальные тексты)") from None
-        conn = db.connect(settings)
-        db.ensure_schema_current(conn)
-        candidates, lines_by_page = _load_candidates(conn, settings)
-        if not candidates:
-            raise Stop("распознанных страниц-сканов нет — сначала quickstart Б5")
-        eval_pages = select_eval_pages(candidates, args.pages, args.seed)
-        flag_pages = select_flag_pages(candidates, args.flags, args.seed)
-        box_pages = eval_pages[: args.boxes]
-        engine = None
-        if not args.no_engine:
-            from docreader import ocr_engines
+        inside_data_dir(folder, settings.data_dir, allow_root=True)
+    except UserError:
+        raise Stop("папка замера должна лежать в папке данных (там реальные тексты)") from None
+    conn = db.connect(settings)
+    db.ensure_schema_current(conn)
+    candidates, lines_by_page = _load_candidates(conn, settings)
+    if not candidates:
+        raise Stop("распознанных страниц-сканов нет — сначала quickstart Б5")
+    eval_pages = select_eval_pages(candidates, args.pages, args.seed)
+    flag_pages = select_flag_pages(candidates, args.flags, args.seed)
+    box_pages = eval_pages[: args.boxes]
+    engine = None
+    if not args.no_engine:
+        from docreader import ocr_engines
 
-            engine = ocr_engines.load_engine(settings.recognition, settings.data_dir)
-    except (Stop, EnvironmentProblem) as exc:
-        print(f"\nОстановлено: {exc}", file=sys.stderr)
-        return 1
-
-    # the same page pipeline as `recognize`, so the 400 dpi text is comparable
-    from docreader.recognition import _recognize_page
-
+        engine = ocr_engines.load_engine(settings.recognition, settings.data_dir)
     purposes: dict[tuple[str, int], list[str]] = defaultdict(list)
     for group, label in ((eval_pages, "выверка"), (flag_pages, "флаг"), (box_pages, "рамки")):
         for c in group:
             purposes[(c.doc_id, c.page)].append(label)
     chosen = {(c.doc_id, c.page): c for c in eval_pages + flag_pages}
-    by_doc: dict[str, list[int]] = defaultdict(list)
-    for doc_id, page in chosen:
-        by_doc[doc_id].append(page)
+    return _Plan(
+        conn, settings, folder, eval_pages, flag_pages, box_pages, lines_by_page, engine,
+        purposes, chosen,
+    )
 
-    counts = {"written": 0, "kept": 0}
-    review = folder / "review"
-    drafts: dict[tuple[str, int], str] = {}
-    on_ink: list[float] = []
-    low = settings.recognition.line_min_confidence
+
+def _draw_boxes(
+    plan: _Plan, doc_id: str, page: int, image: Any, crop: Any, rotation: int
+) -> tuple[Any, float | None]:
+    """The page image with the line boxes drawn and the share of boxes lying on text."""
+    from PIL import ImageDraw
+
+    lines = plan.lines_by_page[(doc_id, page)]
+    reading = plan.conn.execute(
+        "SELECT lines FROM page_text WHERE document_id = %s AND page_number = %s",
+        (doc_id, page),
+    ).fetchone()
+    shown = reading[0] if reading else lines
+    boxes = [pdf_box_to_image(ln["bbox"], crop, rotation, PREVIEW_DPI / 72) for ln in shown]
+    threshold = ink_threshold(image)
+    page_ink = dark_share(image, None, threshold)
+    hits = [box_on_ink(image, box, page_ink, threshold) for box in boxes]
+    drawn = image.convert("RGB")
+    pen = ImageDraw.Draw(drawn)
+    for box, hit in zip(boxes, hits, strict=True):
+        pen.rectangle(box, outline=(0, 160, 0) if hit else (220, 0, 0), width=2)
+    return drawn, (sum(hits) / len(hits) if hits else None)
+
+
+@dataclass
+class _Written:
+    """What the chosen pages produced: the recognised drafts and the shares of boxes on ink."""
+
+    drafts: dict[tuple[str, int], str] = field(default_factory=dict)
+    on_ink: list[float] = field(default_factory=list)
+
+
+def _write_page(
+    plan: _Plan, pdf: Any, doc_id: str, page: int, state: _Written, counts: dict[str, int]
+) -> None:
+    """The files of one chosen page; `state` collects the drafts and the box shares."""
+    from docreader.ocr import render_page
+    from docreader.recognition import _recognize_page
+
+    review = plan.folder / "review"
+    name = f"{doc_id}-p{page:03d}"
+    lines = plan.lines_by_page[(doc_id, page)]
+    text = "\n".join(line["text"] for line in lines) + "\n"
+    todo = plan.purposes[(doc_id, page)]
+    if "выверка" in todo:
+        state.drafts[(doc_id, page)] = text
+        _write_new(plan.folder / "pages" / f"{name}.txt", text, counts)
+    _write_new(review / f"{name}.txt", text, counts)
+    pdf_page = pdf[page - 1]
+    try:
+        crop = tuple(pdf_page.get_cropbox())
+        rotation = pdf_page.get_rotation() % 360
+        image = render_page(pdf_page, PREVIEW_DPI)
+    finally:
+        pdf_page.close()
+    _write_new(review / f"{name}.png", _png(image), counts)
+    other = None
+    if plan.engine is not None and "выверка" in todo:
+        recognition = plan.settings.recognition
+        result = _recognize_page(pdf, page, plan.engine, COMPARE_DPI, recognition)
+        other = [line["text"] for line in result.lines]
+    low = plan.settings.recognition.line_min_confidence
+    _write_new(review / f"{name}.check.txt", check_notes(lines, low, other), counts)
+    if "рамки" in todo:
+        drawn, share = _draw_boxes(plan, doc_id, page, image, crop, rotation)
+        if share is not None:
+            state.on_ink.append(share)
+        _write_new(review / f"{name}-boxes.png", _png(drawn), counts)
+
+
+def _write_pages(plan: _Plan, counts: dict[str, int]) -> _Written:
+    """Every chosen page, document by document; returns the drafts and the box shares."""
+    from docreader import db
+    from docreader.config import copy_file
+    from docreader.pdfpages import open_pdf
+
+    by_doc: dict[str, list[int]] = defaultdict(list)
+    for doc_id, page in plan.chosen:
+        by_doc[doc_id].append(page)
+    state = _Written()
     for i, doc_id in enumerate(sorted(by_doc), 1):
         copy = db.fetch_row(
-            conn.execute("SELECT copy_path FROM document WHERE id = %s", (doc_id,))
+            plan.conn.execute("SELECT copy_path FROM document WHERE id = %s", (doc_id,))
         )[0]
-        pdf = open_pdf(copy_file(settings, copy))
+        pdf = open_pdf(copy_file(plan.settings, copy))
         try:
             for page in sorted(by_doc[doc_id]):
-                name = f"{doc_id}-p{page:03d}"
-                lines = lines_by_page[(doc_id, page)]
-                text = "\n".join(line["text"] for line in lines) + "\n"
-                todo = purposes[(doc_id, page)]
-                if "выверка" in todo:
-                    drafts[(doc_id, page)] = text
-                    _write_new(folder / "pages" / f"{name}.txt", text, counts)
-                _write_new(review / f"{name}.txt", text, counts)
-                pdf_page = pdf[page - 1]
-                try:
-                    crop = tuple(pdf_page.get_cropbox())
-                    rotation = pdf_page.get_rotation() % 360
-                    image = render_page(pdf_page, PREVIEW_DPI)
-                finally:
-                    pdf_page.close()
-                _write_new(review / f"{name}.png", _png(image), counts)
-                other = None
-                if engine is not None and "выверка" in todo:
-                    result = _recognize_page(pdf, page, engine, COMPARE_DPI, settings.recognition)
-                    other = [line["text"] for line in result.lines]
-                _write_new(review / f"{name}.check.txt", check_notes(lines, low, other), counts)
-                if "рамки" in todo:
-                    reading = conn.execute(
-                        "SELECT lines FROM page_text WHERE document_id = %s AND page_number = %s",
-                        (doc_id, page),
-                    ).fetchone()
-                    shown = reading[0] if reading else lines
-                    boxes = [
-                        pdf_box_to_image(ln["bbox"], crop, rotation, PREVIEW_DPI / 72)
-                        for ln in shown
-                    ]
-                    threshold = ink_threshold(image)
-                    page_ink = dark_share(image, None, threshold)
-                    hits = [box_on_ink(image, box, page_ink, threshold) for box in boxes]
-                    if hits:
-                        on_ink.append(sum(hits) / len(hits))
-                    drawn = image.convert("RGB")
-                    pen = ImageDraw.Draw(drawn)
-                    for box, hit in zip(boxes, hits, strict=True):
-                        pen.rectangle(box, outline=(0, 160, 0) if hit else (220, 0, 0), width=2)
-                    _write_new(review / f"{name}-boxes.png", _png(drawn), counts)
+                _write_page(plan, pdf, doc_id, page, state, counts)
                 print(f"  {doc_id} стр. {page} (док. {i}/{len(by_doc)})", file=sys.stderr,
                       flush=True)
         finally:
             pdf.close()
+    return state
 
+
+def _write_tables(
+    plan: _Plan, drafts: dict[tuple[str, int], str], counts: dict[str, int]
+) -> None:
+    """`control.csv`, `flags.csv` and `review/index.csv`."""
+    folder = plan.folder
     _write_new(
         folder / "control.csv", csv_text(("документ", "строка", "вид"), control_rows(drafts)),
         counts,
     )
     _write_new(
         folder / "flags.csv",
-        csv_text(("документ", "страница", "плохая"), ((c.doc_id, c.page, "") for c in flag_pages)),
+        csv_text(
+            ("документ", "страница", "плохая"), ((c.doc_id, c.page, "") for c in plan.flag_pages)
+        ),
         counts,
     )
     index_rows = (
-        (d, p, " + ".join(purposes[(d, p)]),
+        (d, p, " + ".join(plan.purposes[(d, p)]),
          f"{c.quality:.2f}" if c.quality is not None else "", "да" if c.flagged else "нет")
-        for (d, p), c in sorted(chosen.items())
+        for (d, p), c in sorted(plan.chosen.items())
     )
     _write_new(
-        review / "index.csv",
+        folder / "review" / "index.csv",
         csv_text(("документ", "страница", "для чего", "оценка", "флаг сейчас"), index_rows),
         counts,
     )
 
+
+def _summary(plan: _Plan, on_ink: list[float], counts: dict[str, int]) -> list[str]:
     boxes_line = (
         f"{100 * statistics.mean(on_ink):.1f}% рамок (мин. по странице {100 * min(on_ink):.1f}%)"
         if on_ink
         else "—"
     )
-    summary = [
+    eval_pages, flag_pages = plan.eval_pages, plan.flag_pages
+    return [
         "Подготовка Б6 (T053) — только цифры",
         f"  на выверку: {len(eval_pages)} стр. из {len({c.doc_id for c in eval_pages})} док.; "
         f"с реквизитами {sum(c.requisites for c in eval_pages)}, "
@@ -508,11 +563,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"  на флаг: {sum(c.flagged for c in flag_pages)} с флагом, "
         f"{sum(not c.flagged for c in flag_pages)} без флага, "
         f"из {len({c.doc_id for c in flag_pages})} док.",
-        f"  рамки: {len(box_pages)} стр.; лежат на тексте {boxes_line}",
-        f"  сравнение с {COMPARE_DPI} dpi: {'нет' if engine is None else 'да'}",
+        f"  рамки: {len(plan.box_pages)} стр.; лежат на тексте {boxes_line}",
+        f"  сравнение с {COMPARE_DPI} dpi: {'нет' if plan.engine is None else 'да'}",
         f"  файлов записано {counts['written']}, уже были и не тронуты {counts['kept']}",
     ]
-    print("\n" + "\n".join(summary) + f"\n\nПапка: {folder}")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parse_args(argv)
+    from docreader.errors import EnvironmentProblem
+
+    try:
+        plan = _make_plan(args)
+    except (Stop, EnvironmentProblem) as exc:
+        print(f"\nОстановлено: {exc}", file=sys.stderr)
+        return 1
+    counts = {"written": 0, "kept": 0}
+    state = _write_pages(plan, counts)
+    _write_tables(plan, state.drafts, counts)
+    summary = _summary(plan, state.on_ink, counts)
+    print("\n" + "\n".join(summary) + f"\n\nПапка: {plan.folder}")
     return 0
 
 

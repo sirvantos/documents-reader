@@ -200,6 +200,17 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", parser_class=_Parser, metavar="КОМАНДА")
 
+    _add_registry_parsers(sub)
+    _add_stage_parsers(sub)
+    _add_query_parsers(sub)
+    _add_recognition_parsers(sub)
+    _add_process_parser(sub)
+    _add_eval_parsers(sub)
+    return parser
+
+
+def _add_registry_parsers(sub: argparse._SubParsersAction) -> None:
+    """`migrate`, `add`, `list`, `show`, `remove`, `verify`, `reclassify`, `page-kinds-check`."""
     sub.add_parser("migrate", help="применить неприменённые миграции базы данных")
 
     p = sub.add_parser("add", help="добавить файлы или папки в реестр")
@@ -229,6 +240,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("page-kinds-check", help="сверить виды страниц с ручной разметкой")
     p.add_argument("labels", metavar="labels.csv", help="CSV-файл с разметкой")
 
+
+def _add_stage_parsers(sub: argparse._SubParsersAction) -> None:
+    """`read`, `parse`, `extract`, `check`, `index`, `passage`."""
     p = sub.add_parser("read", help="прочитать текст документов")
     _add_ids(p, "идентификаторы (по умолчанию — непрочитанные)")
     p.add_argument("--all", action="store_true", help="перечитать все документы реестра")
@@ -269,6 +283,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("id", metavar="ID", help="идентификатор пункта, например D-0001/5.2")
     _add_json(p)
 
+
+def _add_query_parsers(sub: argparse._SubParsersAction) -> None:
+    """`ui`, `search`, `ask`, `ask-table`."""
     p = sub.add_parser("ui", help="запустить веб-экран на этой машине")
     p.add_argument("--port", type=int, metavar="N", help="порт экрана (по умолчанию [screen] port)")
     p.add_argument("--open", action="store_true", help="открыть экран в браузере")
@@ -303,6 +320,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _add_json(p)
 
+
+def _add_recognition_parsers(sub: argparse._SubParsersAction) -> None:
+    """`recognize`, `text`, `outline`, `fields`, `clause` and the reports."""
     p = sub.add_parser("recognize", help="распознать страницы-сканы")
     _add_ids(p, "идентификаторы (по умолчанию — документы, где нужно распознавание)")
     p.add_argument("--all", action="store_true", help="распознать все документы реестра")
@@ -371,6 +391,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--diff", action="store_true", help="напечатать список расхождений с текстом")
     _add_json(p)
 
+
+def _add_process_parser(sub: argparse._SubParsersAction) -> None:
+    """`process`."""
     p = sub.add_parser("process", help="принять файлы и провести документы через все этапы")
     p.add_argument(
         "items",
@@ -382,6 +405,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--label", metavar="МЕТКА", help="метка всех запусков этапов")
     _add_json(p, "ход работы и итог строками JSON")
 
+
+def _add_eval_parsers(sub: argparse._SubParsersAction) -> None:
+    """`eval` with its subcommands."""
     p = sub.add_parser("eval", help="эталон, сравнение с ним и таблица результатов")
     eval_sub = p.add_subparsers(dest="eval_command", parser_class=_Parser, metavar="КОМАНДА")
     p = eval_sub.add_parser("load", help="загрузить эталон из шаблона (.csv) или ответов (.json)")
@@ -415,8 +441,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--from", dest="from_file", metavar="ФАЙЛ", help="результаты из файла .json")
     _add_json(p)
     _add_eval_results_parsers(eval_sub)
-
-    return parser
 
 
 def _add_eval_results_parsers(eval_sub: argparse._SubParsersAction) -> None:
@@ -931,9 +955,11 @@ def _cmd_search(args: argparse.Namespace, settings: Settings, conn: psycopg.Conn
         conn,
         settings,
         args.query,
-        rerank=False if args.no_rerank else None,
-        results=args.results,
-        document_id=args.document,
+        search.SearchOptions(
+            rerank=False if args.no_rerank else None,
+            results=args.results,
+            document_id=args.document,
+        ),
     )
     if args.json:
         _print_json(result.to_json())

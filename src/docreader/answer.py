@@ -243,8 +243,8 @@ def ask(
 
     started = time.perf_counter()
     result = search.search(
-        conn, settings, question, document_id=doc, results=n,
-        embedder=embedder, reranker=reranker,
+        conn, settings, question,
+        search.SearchOptions(document_id=doc, results=n, embedder=embedder, reranker=reranker),
     )
 
     def build(
