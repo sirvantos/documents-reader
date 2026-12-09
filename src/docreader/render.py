@@ -667,6 +667,9 @@ def render_recognize_text(data: dict) -> str:
         f"ошибок {totals['errors']}, "
         f"низкое качество {totals['flags'].get('low_recognition_quality', 0)}"
     )
+    # F-038: named only when the detector failed, so the usual line stays as it was
+    if totals.get("orientation_failed"):
+        total_line += f", сбой определения поворота {totals['orientation_failed']}"
     if totals["pages"]:
         average = totals["seconds"] / totals["pages"]
         total_line += (

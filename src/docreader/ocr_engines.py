@@ -172,24 +172,30 @@ class _Tesseract:
             if words and text and box is not None:
                 words[-1].append((text, word.Confidence(tesserocr.RIL.WORD), box))
         lines = [(*head, line_words) for head, line_words in zip(heads, words, strict=True)]
+        orientation, failed = self._orientation(image)
         return EngineOutput(
             lines=tesseract_lines(split_wide_gaps(lines, GAP_FACTOR)),
-            orientation=self._orientation(image),
+            orientation=orientation,
+            orientation_failed=failed,
         )
 
-    def _orientation(self, image: Image.Image) -> int | None:
-        """0/90/180/270 the text is turned clockwise, or None if OSD is absent or unsure."""
+    def _orientation(self, image: Image.Image) -> tuple[int | None, bool]:
+        """(0/90/180/270 the text is turned clockwise or None, whether OSD failed).
+
+        None without OSD data or when it is unsure; a `RuntimeError` of OSD is a failure
+        (F-038): the page is still recognised, the run total counts it.
+        """
         if self._osd is None:
-            return None
+            return None, False
         try:
             self._osd.SetImage(image)
             found = self._osd.DetectOrientationScript()
         except RuntimeError:
-            return None
+            return None, True
         if not found or found.get("orient_conf", 0.0) < OSD_MIN_CONFIDENCE:
-            return None
+            return None, False
         degrees = int(found["orient_deg"])
-        return degrees if degrees in (0, 90, 180, 270) else None
+        return (degrees if degrees in (0, 90, 180, 270) else None), False
 
 
 def _text(position: Any, level: Any) -> str:

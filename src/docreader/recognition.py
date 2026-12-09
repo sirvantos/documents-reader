@@ -79,6 +79,7 @@ class DocumentEntry:
     seconds: float = 0.0
     flags: dict[str, list[int]] = field(default_factory=dict)
     pages: list[PageEntry] = field(default_factory=list)
+    orientation_failed: int = 0  # pages whose orientation detector failed (F-038)
 
 
 @dataclass
@@ -100,6 +101,7 @@ class RecognizeResult:
             "pages": sum(len(d.pages) for d in self.documents),
             "recognized": sum(d.recognized for d in self.documents),
             "errors": sum(d.errors for d in self.documents),
+            "orientation_failed": sum(d.orientation_failed for d in self.documents),
             "seconds": round(sum(d.seconds for d in self.documents), 3),
             "flags": flags,
         }
@@ -253,6 +255,7 @@ class _PageResult:
     ink_share: float | None
     seconds: float
     error: str | None
+    orientation_failed: bool = False  # not part of the stored result nor of its hash
 
     @property
     def sha256(self) -> str:
@@ -290,8 +293,12 @@ def _recognize_page(
     finally:
         page.close()
     share = ink_share(image)
+    orientation_failed = False
     try:
         output = engine.recognize(image)
+        # only the first call counts: it decides the turn; the later calls (the turned image,
+        # the trial) ask the detector again and would count one page twice
+        orientation_failed = output.orientation_failed
         turn = 0
         orientation_unknown = False
         if output.orientation in (90, 180, 270):
@@ -321,7 +328,17 @@ def _recognize_page(
     except (KeyboardInterrupt, EnvironmentProblem):
         raise
     except Exception as exc:  # one page must not stop the others (FR-016)
-        return _PageResult([], 0, False, None, share, time.monotonic() - started, _error_text(exc))
+        # a detector failure reported before the error is still counted
+        return _PageResult(
+            [],
+            0,
+            False,
+            None,
+            share,
+            time.monotonic() - started,
+            _error_text(exc),
+            orientation_failed=orientation_failed,
+        )
     scale = dpi / 72
     lines = [
         {
@@ -345,6 +362,7 @@ def _recognize_page(
         ink_share=share,
         seconds=time.monotonic() - started,
         error=None,
+        orientation_failed=orientation_failed,
     )
 
 
@@ -519,6 +537,7 @@ def _recognize_document(run: _Run, plan: _Plan, progress: Progress | None) -> Do
                 )
                 entry.reading_reset = entry.reading_reset or reset
                 entry.seconds += result.seconds
+                entry.orientation_failed += result.orientation_failed
                 if result.error is None:
                     entry.recognized += 1
                     for flag in recognition_flags(
