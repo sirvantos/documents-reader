@@ -16,11 +16,9 @@ import psycopg
 
 from docreader import extraction_prompt, extraction_text, llm, runs, stages, verify
 from docreader.config import Settings
-from docreader.errors import UserError
 from docreader.fields import FIELD_NAMES, PROTOTYPE_FIELDS, Result
-from docreader.ids import format_document_id
 from docreader.parsing import UNREAD_FLAGS
-from docreader.stages import RunStage, Stage, State
+from docreader.stages import RunStage, SkippedDocument, Stage, State
 from docreader.verify import FieldResult
 
 
@@ -37,12 +35,6 @@ class ExtractedDocument:
     not_found_fields: list[str]  # field names in catalog order
     rejected_fields: list[str]
     seconds: float | None  # time of the model request; None when none was sent
-
-
-@dataclass(frozen=True)
-class SkippedDocument:
-    document_id: str
-    reason: str
 
 
 @dataclass(frozen=True)
@@ -89,70 +81,6 @@ class ExtractRun:
             "interrupted": self.interrupted,
             "stopped": asdict(self.stopped) if self.stopped else None,
         }
-
-
-_STATUS = (
-    "SELECT d.id, d.seq, COALESCE(s.state, %(pending)s),"
-    " EXISTS (SELECT 1 FROM clause c WHERE c.document_id = d.id),"
-    " EXISTS (SELECT 1 FROM clause c WHERE c.document_id = d.id"
-    "  AND c.source_text_sha256 IS DISTINCT FROM t.text_sha256),"
-    " t.text_sha256 IS NULL"
-    " FROM document d"  # noqa: DR201 — до обзора (фича 15)
-    " LEFT JOIN stage_status s ON s.document_id = d.id AND s.stage = %(structure)s"
-    " LEFT JOIN document_text t ON t.document_id = d.id"
-)
-
-
-def _select(
-    conn: psycopg.Connection,
-    seqs: Sequence[int] | None,
-    all_documents: bool,
-    only: Collection[str] | None = None,
-) -> tuple[list[str], list[SkippedDocument]]:
-    """Documents to extract, in order, and the named ones that are not available (R-9)."""
-    params = {"pending": State.PENDING, "structure": Stage.STRUCTURE}
-    rows = conn.execute(_STATUS + " ORDER BY d.seq", params).fetchall()
-    parsed_states = (State.DONE, State.NEEDS_REVIEW)
-
-    def available(row: tuple) -> bool:
-        _, _, state, has_clauses, stale, no_text = row
-        return state in parsed_states and has_clauses and not stale and not no_text
-
-    if seqs:
-        by_seq = {row[1]: row for row in rows}
-        missing = [seq for seq in seqs if seq not in by_seq]
-        if missing:
-            raise UserError(
-                f"Документ {format_document_id(missing[0])} не найден — "
-                "список документов: docreader list"
-            )
-        chosen, skipped = [], []
-        for seq in dict.fromkeys(seqs):
-            row = by_seq[seq]
-            doc_id = row[0]
-            if available(row):
-                chosen.append(doc_id)
-            elif row[2] not in parsed_states:
-                skipped.append(
-                    SkippedDocument(doc_id, f"не разобран — выполните docreader parse {doc_id}")
-                )
-            else:
-                skipped.append(
-                    SkippedDocument(doc_id, f"разбор устарел — выполните docreader parse {doc_id}")
-                )
-        return chosen, skipped
-    ready = [row for row in rows if available(row)]
-    if all_documents:
-        return [row[0] for row in ready], []
-    todo = {
-        doc_id
-        for (doc_id,) in conn.execute(
-            "SELECT document_id FROM stage_status WHERE stage = %s AND state = ANY(%s)",
-            (Stage.EXTRACTION, [State.PENDING, State.FAILED]),
-        )
-    }
-    # every document has a stage_status row per stage from intake (stages.create_pending)
-    return stages.narrow_to([row[0] for row in ready if row[0] in todo], only), []
 
 
 def _error_reason(exc: Exception) -> str:
@@ -293,7 +221,7 @@ def extract_documents(
     seqs: Sequence[int] | None,
     *,
     all_documents: bool = False,
-    label: str | None = None,  # noqa: DR201 — до обзора (фича 15)
+    label: str | None = None,
     only: Collection[str] | None = None,
     on_document: Callable[[str, int, int], None] | None = None,
 ) -> ExtractRun:
@@ -306,10 +234,10 @@ def extract_documents(
     `on_document(id, number, total)` is called before each document is extracted.
     A stopped model server ends the run with `stopped` set; the caller exits with code 2.
     """
-    if seqs and all_documents:
-        raise UserError("Нельзя указать --all вместе с идентификаторами")
-    stages.reject_only_with_explicit(only, seqs=seqs, all_documents=all_documents)
-    chosen, skipped = _select(conn, seqs, all_documents, only)
+    stages.check_selection(seqs, all_documents, only)
+    chosen, skipped = stages.select_parsed_documents(
+        conn, seqs, all_documents, only, stage=Stage.EXTRACTION
+    )
     result = ExtractRun(skipped=skipped)
     if not chosen:
         return result

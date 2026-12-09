@@ -15,7 +15,7 @@ from docreader import runs, stages, structure
 from docreader.config import Settings
 from docreader.errors import UserError
 from docreader.ids import format_document_id
-from docreader.stages import RunStage, Stage, State
+from docreader.stages import RunStage, SkippedDocument, Stage, State
 
 # Page flags of pages without text (research R-7): inside the main text they need a review.
 UNREAD_FLAGS = ("scan_unread", "scan_no_text", "unreadable")
@@ -31,12 +31,6 @@ class ParsedDocument:
     first_page: int | None
     last_page: int | None
     has_tail: bool
-
-
-@dataclass(frozen=True)
-class SkippedDocument:
-    document_id: str
-    reason: str
 
 
 @dataclass
@@ -256,9 +250,7 @@ def parse_documents(
     selection with `only` is a ValueError). Nothing to parse → `run_id` None.
     `on_document(id, number, total)` is called before each document is parsed.
     """
-    if seqs and all_documents:
-        raise UserError("Нельзя указать --all вместе с идентификаторами")
-    stages.reject_only_with_explicit(only, seqs=seqs, all_documents=all_documents)
+    stages.check_selection(seqs, all_documents, only)
     chosen, skipped = _select(conn, seqs, all_documents, only)
     result = ParseRun(skipped=skipped)
     if not chosen:
