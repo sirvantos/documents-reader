@@ -173,7 +173,7 @@ F-012, F-013, F-025, F-046, F-049, F-051, F-052, F-053 (причины в `revie
 - [X] T034 [P] [haiku] `CLAUDE.md` «Commands»: `uv run python scripts/codecheck.py [--exceptions] [--duplicates]` (part of `scripts/check.sh`; output may be sent — code only) and `uv run python scripts/compare_outputs.py --snapshot|--compare FILE [--repo PATH]` (synthetic data, throwaway `docreader_test_*` database; dev server); `scripts/check.sh` line — «tests, ruff, mypy and codecheck» — Сделано 2026-12-10 (Haiku), проверено: флаги сверены с `--help`.
 - [X] T035 [opus] Time after (SC-003, quickstart А4): `time scripts/check.sh` with nothing else running; compare with T001 (≤ +20%); record in research R-4 — Сделано 2026-12-10: real 9:32 против 9:38 (−1%), 5264 теста; записано в R-4.
 - [X] T036 [opus] Quickstart А1–А8 on the dev server; `docker compose run --rm lint` and `docker compose run --rm tests` (FR-006, А6); record «Итоги А» in `specs/021-code-quality-review/quickstart.md`; remove the `git worktree` of T004 and the snapshot — Сделано 2026-12-10: А1–А6, А8 — да, А7 — частично (уроки ждут T029–T031); «Итоги А» в quickstart.md; worktree и снимок удалены.
-- [ ] T037 [analyst] Quickstart Б1 on the Mac: `git pull`, `scripts/check.sh` passes (tests, ruff, mypy, codecheck); send the last lines
+- [X] T037 [analyst] Quickstart Б1 on the Mac: `git pull`, `scripts/check.sh` passes (tests, ruff, mypy, codecheck); send the last lines — Сделано 2026-12-10: `check.sh` на Mac проходит («находок нет», «all checks passed»), «Итоги Б» в quickstart.md.
 
 ---
 
