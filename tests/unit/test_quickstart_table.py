@@ -46,7 +46,7 @@ _spec.loader.exec_module(qt)
 
 TODAY = date(2026, 11, 28)
 EFF = CellState.EFFECTIVE
-SECRET = "ВОПРОС-СЕКРЕТ-8812"
+SECRET = "ВОПРОС-СЕКРЕТ-8812"  # noqa: S105 — not a password: marker text that must stay out of the output
 PROV = TableProvenance("abc", "fake", "10.1", "0" * 64, "06.1")
 
 

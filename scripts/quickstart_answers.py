@@ -105,7 +105,7 @@ class Summary:
     recheck_missing: int
 
 
-def read_env(path: Path) -> dict[str, str]:
+def read_env(path: Path) -> dict[str, str]:  # noqa: DR201 — до обзора (фича 15)
     """KEY=VALUE lines of an env file (comments and blank lines skipped)."""
     values: dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -402,7 +402,7 @@ def _recheck(conn: psycopg.Connection, claims: Sequence[Any]) -> tuple[int, int]
         seq, key = parse_clause_id(claim.clause_id)
         doc = format_document_id(seq)
         row = conn.execute(
-            "SELECT t.text, p.start, p.end_ FROM passage p"
+            "SELECT t.text, p.start, p.end_ FROM passage p"  # noqa: S608 — only the constant search.CURRENT_PASSAGE is inserted
             " JOIN document_text t ON t.document_id = p.document_id"
             f" WHERE {search.CURRENT_PASSAGE} AND p.document_id = %s AND p.clause_key = %s",
             (doc, key),

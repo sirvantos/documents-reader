@@ -44,7 +44,7 @@ def stale_documents(conn: psycopg.Connection) -> int:
     """Registry documents without current passages: not indexed, or indexed from an older
     text or parse run (research R-6). Their passages are not searched."""
     row = conn.execute(
-        "SELECT count(*) FROM document d WHERE NOT EXISTS (SELECT 1"
+        "SELECT count(*) FROM document d WHERE NOT EXISTS (SELECT 1"  # noqa: S608 — only the constant _CURRENT_FROM is joined
         + _CURRENT_FROM
         + " AND p.document_id = d.id)"
     ).fetchone()
@@ -89,7 +89,7 @@ def ensure_searchable(
         if not row or row[0] == 0:
             raise UserError("Индексы пусты — выполните docreader index")
     vectors = conn.execute(
-        "SELECT EXISTS (SELECT 1"
+        "SELECT EXISTS (SELECT 1"  # noqa: S608 — constant _CURRENT_FROM and a fixed scope literal
         + _CURRENT_FROM
         + scope
         + " AND EXISTS (SELECT 1 FROM passage_vector v WHERE v.document_id = p.document_id"
@@ -137,7 +137,7 @@ def vector_candidates(
     scope = " AND p.document_id = %s" if document_id else ""
     params: tuple = (document_id,) if document_id else ()
     rows = conn.execute(
-        "SELECT p.document_id, p.ordinal"
+        "SELECT p.document_id, p.ordinal"  # noqa: S608 — constant CURRENT_PASSAGE and a fixed scope literal
         " FROM passage p JOIN document_text t ON t.document_id = p.document_id"
         " JOIN passage_vector v ON v.document_id = p.document_id"
         " AND v.clause_key = p.clause_key"

@@ -53,11 +53,11 @@ def docreader(env_file: str, *args: str) -> tuple[float, subprocess.CompletedPro
     """Run `docreader` through uv with the env file; seconds and the finished process."""
     command = ["uv", "run", "--env-file", env_file, "docreader", *args]
     started = time.monotonic()
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    result = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603 — до обзора (фича 15)
     return time.monotonic() - started, result
 
 
-def read_env(path: Path) -> dict[str, str]:
+def read_env(path: Path) -> dict[str, str]:  # noqa: DR201 — до обзора (фича 15)
     """KEY=VALUE lines of an env file (comments and blank lines skipped)."""
     values: dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():

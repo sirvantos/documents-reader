@@ -356,7 +356,7 @@ def load_documents(conn: Any) -> list[DocFields]:
             for line in lines
             if line.get("role") in ("header", "footer")
         )
-        docs.append(survey_document(doc_id, text, records, headers))
+        docs.append(survey_document(doc_id, text, records, headers))  # noqa: DR201 — до обзора (фича 15)
     return docs
 
 

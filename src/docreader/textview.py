@@ -244,7 +244,7 @@ def reading_report(conn: psycopg.Connection) -> dict:
     )
     flag_selects = ", ".join(f"coalesce(pf.{code}, 0)" for code in FLAG_ORDER)
     rows = conn.execute(
-        f"SELECT d.id, d.original_name, d.page_count, s.state,"
+        f"SELECT d.id, d.original_name, d.page_count, s.state,"  # noqa: S608 — flag columns come from the constant FLAG_ORDER
         f" coalesce(pt.read, 0), coalesce(pt.tables, 0), {flag_selects}"
         " FROM document d"
         " JOIN stage_status s ON s.document_id = d.id AND s.stage = %(stage)s"

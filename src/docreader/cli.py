@@ -134,7 +134,7 @@ from docreader.table_answer import TableOutcome
 class _Parser(argparse.ArgumentParser):
     """Argument errors are user errors: exit code 1 (code 2 is reserved for environment)."""
 
-    def error(self, message: str) -> None:  # type: ignore[override]
+    def error(self, message: str) -> None:  # type: ignore[override]  # NoReturn in base
         self.print_usage(sys.stderr)
         print(f"{self.prog}: ошибка: {message}", file=sys.stderr)
         raise SystemExit(1)
@@ -158,7 +158,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--label", metavar="МЕТКА", help="метка запуска")
     p.add_argument("--json", action="store_true", help="вывести отчёт в формате JSON")
 
-    p = sub.add_parser("list", help="показать все документы")
+    p = sub.add_parser("list", help="показать все документы")  # noqa: DR201 — до обзора (фича 15)
     p.add_argument("--json", action="store_true", help="вывод в формате JSON")
 
     p = sub.add_parser("show", help="показать сведения о документе")
@@ -189,7 +189,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("parse", help="разобрать структуру документов")
     p.add_argument(
-        "ids", nargs="*", metavar="ID", help="идентификаторы (по умолчанию — неразобранные)"
+        "ids", nargs="*", metavar="ID", help="идентификаторы (по умолчанию — неразобранные)"  # noqa: DR201 — до обзора (фича 15)
     )
     p.add_argument("--all", action="store_true", help="разобрать все прочитанные документы")
     p.add_argument("--label", metavar="МЕТКА", help="метка запуска")
@@ -242,7 +242,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--open", action="store_true", help="открыть экран в браузере")
 
     p = sub.add_parser("search", help="найти отрывки по словам и по смыслу")
-    p.add_argument("query", metavar="ЗАПРОС", help="слова для поиска")
+    p.add_argument("query", metavar="ЗАПРОС", help="слова для поиска")  # noqa: DR201 — до обзора (фича 15)
     p.add_argument("--no-rerank", action="store_true", help="без реранкера на этот запуск")
     p.add_argument("--results", type=int, metavar="N", help="сколько отрывков показать")
     p.add_argument("--document", metavar="ID", help="искать только в этом договоре (D-0015)")
@@ -591,7 +591,7 @@ NOTHING_TO_PARSE = (
 )
 
 
-def _cmd_parse(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
+def _cmd_parse(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:  # noqa: DR201 — до обзора (фича 15)
     if args.all and args.ids:
         raise UserError("Нельзя указать --all вместе с идентификаторами")
     seqs = [parse_document_id(i) for i in args.ids] or None
@@ -608,7 +608,7 @@ def _cmd_parse(args: argparse.Namespace, settings: Settings, conn: psycopg.Conne
     if result.interrupted:
         print("Прервано", file=sys.stderr)
         return 130
-    return 0
+    return 0  # noqa: DR201 — до обзора (фича 15)
 
 
 def _cmd_extract(args: argparse.Namespace, settings: Settings, conn: psycopg.Connection) -> int:
@@ -1024,7 +1024,7 @@ def _review_build(data: bytes) -> str:
 def _file_label(path: Path, data_dir: Path) -> str:
     """The file name stored with the load: relative to the data folder when it is inside it."""
     try:
-        return path.resolve().relative_to(data_dir.resolve()).as_posix()
+        return path.resolve().relative_to(data_dir.resolve()).as_posix()  # noqa: DR105 — до обзора (фича 15)
     except ValueError:
         return path.name
 

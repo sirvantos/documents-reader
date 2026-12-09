@@ -18,7 +18,7 @@ def code_version() -> str:
     """Return `git describe --always --dirty` for the package, or the package version."""
     try:
         result = subprocess.run(
-            ["git", "describe", "--always", "--dirty"],
+            ["git", "describe", "--always", "--dirty"],  # noqa: S607 — fixed program git, no input in the arguments
             cwd=Path(__file__).parent,
             capture_output=True,
             text=True,

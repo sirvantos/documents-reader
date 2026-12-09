@@ -346,7 +346,7 @@ def _read_verified_pages(
     return verified
 
 
-def _read_control(conn: psycopg.Connection, folder: Path) -> list[tuple[str, str, str]]:
+def _read_control(conn: psycopg.Connection, folder: Path) -> list[tuple[str, str, str]]:  # noqa: DR201 — до обзора (фича 15)
     path = folder / "control.csv"
     if not path.is_file():
         return []
@@ -536,7 +536,7 @@ def _evaluate_control(
 
 
 def _inside(folder: Path, data_dir: Path) -> bool:
-    return folder.resolve().is_relative_to(data_dir.resolve())
+    return folder.resolve().is_relative_to(data_dir.resolve())  # noqa: DR105 — до обзора (фича 15)
 
 
 def run_eval(

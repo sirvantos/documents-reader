@@ -306,5 +306,5 @@ def blind_report(conn: psycopg.Connection, data_dir: Path, label: str) -> BlindR
     )
     review_file = conn.execute(
         "SELECT review_file FROM eval_result WHERE id = %s", (record,)
-    ).fetchone()[0]  # type: ignore[index]
+    ).fetchone()[0]  # type: ignore[index]  # row stored just above
     return BlindReport(record, totals, review_file)

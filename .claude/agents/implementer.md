@@ -29,6 +29,8 @@ Working rules:
   modules, `zip(..., strict=...)`, nothing dropped from text or data without a role,
   flag or reason. A `# noqa` / `# type: ignore[...]` needs the rule code and a reason.
 - Do not mark tasks `[X]` in `tasks.md` and do not commit; the coordinating session does that.
+- The coordinating session has your code reviewed before it marks the task `[X]`: say in
+  your report what you are unsure of, so the review looks there.
 - Follow the project rules in `CLAUDE.md`, especially data privacy: never read, print
   or copy anything from the data directory (`$DOCREADER_DATA_DIR`) or real contracts;
   use only synthetic test files.

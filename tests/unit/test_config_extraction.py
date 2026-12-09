@@ -130,12 +130,12 @@ def test_unknown_key_rejected(data_dir: Path) -> None:
 @pytest.mark.parametrize(
     "url",
     [
-        "http://10.0.0.5:8080/v1",
-        "http://example.com/v1",
-        "https://api.openai.com/v1",
-        "http://192.168.1.10:8080/v1",
-        "http://127.0.0.1.example.com/v1",
-        "http://user@example.com/v1",
+        "http://10.0.0.5:8080/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
+        "http://example.com/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
+        "https://api.openai.com/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
+        "http://192.168.1.10:8080/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
+        "http://127.0.0.1.example.com/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
+        "http://user@example.com/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
         "ftp://127.0.0.1/v1",
         "127.0.0.1:8080/v1",
         "",
@@ -167,8 +167,8 @@ def test_local_base_url_accepted(data_dir: Path, url: str) -> None:
         ("http://127.0.0.1:8080/v1", True),
         ("http://localhost/v1", True),
         ("http://[::1]/v1", True),
-        ("http://10.0.0.5/v1", False),
-        ("http://example.com/v1", False),
+        ("http://10.0.0.5/v1", False),  # noqa: DR101 — чужой адрес, который защита должна отклонить
+        ("http://example.com/v1", False),  # noqa: DR101 — чужой адрес, который защита должна отклонить
         ("file:///tmp/x", False),
         ("not a url", False),
     ],

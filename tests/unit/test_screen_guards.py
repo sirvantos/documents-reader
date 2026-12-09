@@ -107,12 +107,12 @@ def test_clear_temp_dir_touches_only_its_port(tmp_path: Path) -> None:
 
 
 def test_port_free() -> None:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:  # noqa: DR102 — bind на 127.0.0.1: проверка пробы порта
         s.bind(("127.0.0.1", 0))
         s.listen()
         busy = s.getsockname()[1]
         assert screen.port_free(busy) is False
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:  # noqa: DR102 — bind на 127.0.0.1: проверка пробы порта
         s.bind(("127.0.0.1", 0))
         free = s.getsockname()[1]
     assert screen.port_free(free) is True

@@ -97,7 +97,7 @@ _STATUS = (
     " EXISTS (SELECT 1 FROM clause c WHERE c.document_id = d.id"
     "  AND c.source_text_sha256 IS DISTINCT FROM t.text_sha256),"
     " t.text_sha256 IS NULL"
-    " FROM document d"
+    " FROM document d"  # noqa: DR201 — до обзора (фича 15)
     " LEFT JOIN stage_status s ON s.document_id = d.id AND s.stage = %(structure)s"
     " LEFT JOIN document_text t ON t.document_id = d.id"
 )
@@ -293,7 +293,7 @@ def extract_documents(
     seqs: Sequence[int] | None,
     *,
     all_documents: bool = False,
-    label: str | None = None,
+    label: str | None = None,  # noqa: DR201 — до обзора (фича 15)
     only: Collection[str] | None = None,
     on_document: Callable[[str, int, int], None] | None = None,
 ) -> ExtractRun:

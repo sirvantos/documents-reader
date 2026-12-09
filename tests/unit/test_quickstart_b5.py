@@ -11,7 +11,7 @@ assert spec is not None and spec.loader is not None
 quickstart_b5 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(quickstart_b5)
 
-SECRET_NAME = "договор_ООО_Ромашка_секретный.pdf"
+SECRET_NAME = "договор_ООО_Ромашка_секретный.pdf"  # noqa: S105 — not a password: marker text that must stay out of the output
 
 
 def summary() -> str:

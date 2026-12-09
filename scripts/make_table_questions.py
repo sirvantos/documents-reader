@@ -199,7 +199,7 @@ def write_set(out: Path, text: str, *, force: bool) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=0)  # noqa: DR201 — до обзора (фича 15)
     parser.add_argument("--force", action="store_true", help="overwrite an existing file")
     parser.add_argument("--env-file", help="an env file; without it the environment is used")
     args = parser.parse_args(argv)

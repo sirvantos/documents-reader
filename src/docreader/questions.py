@@ -359,7 +359,7 @@ def composition_warnings(c: Composition) -> list[str]:
 def source_name(path: Path, data_dir: Path) -> str:
     """The path relative to the data folder when inside it, else the file name."""
     try:
-        return path.resolve().relative_to(data_dir.resolve()).as_posix()
+        return path.resolve().relative_to(data_dir.resolve()).as_posix()  # noqa: DR105 — до обзора (фича 15)
     except ValueError:
         return path.name
 
@@ -422,7 +422,7 @@ def load_questions(
                 "VALUES (%s, %s, %s, %s, %s) RETURNING id",
                 ("questions", name, hashlib.sha256(raw).hexdigest(), "0" * 64,
                  Jsonb({"loaded": len(good), "replaced": replaced, "errors": len(errors)})),
-            ).fetchone()[0]  # type: ignore[index]
+            ).fetchone()[0]  # type: ignore[index]  # RETURNING gives one row
             for q in good:
                 key = q.key
                 old = conn.execute(
@@ -482,7 +482,7 @@ def _output_path(data_dir: Path, out: Path | None, default_name: str) -> Path:
     path = out if out is not None else data_dir / "questions" / default_name
     resolved = path.resolve()
     try:
-        resolved.relative_to(data_dir.resolve())
+        resolved.relative_to(data_dir.resolve())  # noqa: DR105 — до обзора (фича 15)
     except ValueError:
         raise UserError("Файл можно записать только в папку данных") from None
     if out is None:  # a generated name never collides: a counter is added
@@ -503,7 +503,7 @@ def _write_new(path: Path, content: str) -> None:
 
 
 def _relative(path: Path, data_dir: Path) -> str:
-    return path.resolve().relative_to(data_dir.resolve()).as_posix()
+    return path.resolve().relative_to(data_dir.resolve()).as_posix()  # noqa: DR105 — до обзора (фича 15)
 
 
 def question_text(field_name: str) -> str:

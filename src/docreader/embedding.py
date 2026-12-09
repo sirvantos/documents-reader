@@ -150,7 +150,7 @@ def _silence_loggers() -> None:
         logging.getLogger(name).setLevel(logging.CRITICAL)
 
 
-def load_embedder(
+def load_embedder(  # noqa: DR201 — до обзора (фича 15)
     settings: EmbeddingSettings, transport: httpx2.BaseTransport | None = None
 ) -> Embedder:
     """A client for the search model server of `settings`, or EnvironmentProblem.

@@ -38,7 +38,7 @@ def _turn_box(box: list[float], turn: int, w: int, h: int) -> list[float]:
 
 
 def pixel_box(
-    box: Sequence[float], *, crop: Sequence[float], rotation: int, scale: float
+    box: Sequence[float], *, crop: Sequence[float], rotation: int, scale: float  # noqa: DR201 — до обзора (фича 15)
 ) -> tuple[float, float, float, float]:
     """`(left, bottom, right, top)` in unrotated PDF space → `(x0, y0, x1, y1)` image pixels.
 

@@ -119,19 +119,19 @@ def crawl(base: str) -> tuple[list[str], list[str]]:
 
 def test_checker_flags_external_font_and_cdn_import() -> None:
     html = (
-        '<html><head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?f=x">'
+        '<html><head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?f=x">'  # noqa: DR101 — образец внешней ссылки, которую проверка экрана должна найти
         '<script src="//cdn.example.org/a.js"></script>'
         '<style>@import url(https://cdn.example.org/k.css);</style></head>'
         '<body><img src="/file=a.png"><a href="https://example.org">link</a></body></html>'
     )
     flagged = [r for r in html_refs(html) if is_external(r)]
     assert flagged == [
-        "https://fonts.googleapis.com/css2?f=x",
+        "https://fonts.googleapis.com/css2?f=x",  # noqa: DR101 — образец внешней ссылки, которую проверка экрана должна найти
         "//cdn.example.org/a.js",
-        "https://cdn.example.org/k.css",
+        "https://cdn.example.org/k.css",  # noqa: DR101 — образец внешней ссылки, которую проверка экрана должна найти
     ]
-    css = "@import 'https://cdn.example.org/x.css'; .a{background:url(\"/static/a.svg\")}"
-    assert [r for r in css_refs(css) if is_external(r)] == ["https://cdn.example.org/x.css"]
+    css = "@import 'https://cdn.example.org/x.css'; .a{background:url(\"/static/a.svg\")}"  # noqa: DR101 — образец внешней ссылки, которую проверка экрана должна найти
+    assert [r for r in css_refs(css) if is_external(r)] == ["https://cdn.example.org/x.css"]  # noqa: DR101 — образец внешней ссылки, которую проверка экрана должна найти
 
 
 # --- the running screen ---------------------------------------------------------------

@@ -53,7 +53,7 @@ class Stop(Exception):
 
 def uv(env_file: str, *args: str, prefix: Sequence[str] = ()) -> subprocess.CompletedProcess:
     command = [*prefix, "uv", "run", "--group", "ocr", "--env-file", env_file, *args]
-    return subprocess.run(command, capture_output=True, text=True, check=False)
+    return subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603 — до обзора (фича 15)
 
 
 def docreader(env_file: str, *args: str, prefix: Sequence[str] = ()) -> tuple[float, str]:
@@ -209,7 +209,7 @@ def precheck(env_file: str) -> dict:
     ):
         raise Stop(f"{FORBID} задан — на Mac уберите его из окружения и из {env_file}")
     sync = subprocess.run(
-        ["uv", "sync", "--group", "ocr"], capture_output=True, text=True, check=False
+        ["uv", "sync", "--group", "ocr"], capture_output=True, text=True, check=False  # noqa: S607 — fixed program uv sync, no input
     )
     if sync.returncode != 0:
         raise Stop(f"uv sync --group ocr: {sync.stderr.strip()}")

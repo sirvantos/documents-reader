@@ -119,7 +119,7 @@ def _select(
     if all_documents:
         return [doc_id for doc_id, _ in conn.execute(_AVAILABLE + " ORDER BY d.seq", params)], []
     query = (
-        _AVAILABLE + " AND EXISTS (SELECT 1 FROM stage_status s WHERE s.document_id = d.id"
+        _AVAILABLE + " AND EXISTS (SELECT 1 FROM stage_status s WHERE s.document_id = d.id"  # noqa: S608 — only the constant _AVAILABLE is joined
         " AND s.stage = %(structure)s AND s.state = ANY(%(parse_states)s)) ORDER BY d.seq"
     )
     due = [doc_id for doc_id, _ in conn.execute(query, params)]

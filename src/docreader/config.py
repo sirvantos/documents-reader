@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
-from docreader.errors import EnvironmentProblem
+from docreader.errors import EnvironmentProblem, UserError
 
 DEFAULT_DATABASE_URL = "postgresql:///docreader"
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -279,6 +279,26 @@ def _resolve_data_dir(env: Mapping[str, str]) -> Path:
     return data_dir
 
 
+def inside_data_dir(path: Path, data_dir: Path, *, allow_root: bool = False) -> Path:
+    """`path` resolved, if it lies inside `data_dir`; otherwise `UserError` (feature 15, DR105).
+
+    The one check «inside the data folder» of the project: symlinks are followed, so a link
+    that points out of the folder is refused. The folder itself counts only with `allow_root`.
+    """
+    try:
+        root = data_dir.expanduser().resolve()
+        resolved = path.expanduser().resolve()
+    except (OSError, ValueError) as exc:  # a NUL byte, a symlink loop
+        raise UserError(f"Путь {str(path)!r} не разобран: {exc} — укажите другой") from None
+    if resolved == root:
+        if allow_root:
+            return resolved
+        raise UserError(f"Путь {resolved} — сама папка данных, а нужен файл или папка внутри неё")
+    if root not in resolved.parents:
+        raise UserError(f"Путь {resolved} вне папки данных {root} — укажите путь внутри неё")
+    return resolved
+
+
 # --- database address ----------------------------------------------------------
 
 
@@ -472,7 +492,7 @@ _SCHEMA["embedding"] = {
         "адрес http(s) на этой машине: localhost, 127.0.0.1 или ::1 (принцип I)",
     ),
     "model": ("model", str, lambda v: bool(v.strip()), "непустая строка"),
-    "timeout_s": ("timeout_s", int, lambda v: 1 <= v <= 7200, "целое от 1 до 7200"),
+    "timeout_s": ("timeout_s", int, lambda v: 1 <= v <= 7200, "целое от 1 до 7200"),  # noqa: DR201 — до обзора (фича 15)
     "batch_size": ("batch_size", int, lambda v: 1 <= v <= 256, "целое от 1 до 256"),
     "max_chars": (
         "max_chars", int, lambda v: 1 <= v <= 1_000_000, "целое от 1 до 1000000"

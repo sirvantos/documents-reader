@@ -138,9 +138,9 @@ def test_reranker_bounds(data_dir: Path, line: str, ok: bool) -> None:
 @pytest.mark.parametrize(
     "url",
     [
-        "http://192.168.1.5:8082/v1",
-        "http://example.com/v1",
-        "https://api.example.org/v1",
+        "http://192.168.1.5:8082/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
+        "http://example.com/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
+        "https://api.example.org/v1",  # noqa: DR101 — чужой адрес, который защита должна отклонить
         "ftp://127.0.0.1/v1",
     ],
 )

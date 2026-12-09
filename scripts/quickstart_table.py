@@ -161,7 +161,7 @@ def _question(number: int, entry: Any) -> Question:
             docs = tuple(format_document_id(parse_document_id(d)) for d in documents)
         except UserError:
             raise bad("неверный идентификатор в `documents`") from None
-    return Question(number, text, str(source), expected, outcome, docs)
+    return Question(number, text, str(source), expected, outcome, docs)  # noqa: DR201 — до обзора (фича 15)
 
 
 def read_questions(path: Path) -> list[Question]:

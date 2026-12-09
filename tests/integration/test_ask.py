@@ -323,7 +323,7 @@ def test_cli_text_output(cli, indexed, use_model) -> None:
 
 # --- US2: refusals and errors (task T013) ---------------------------------------------
 
-SECRET = "Секретный вопрос о сроке оплаты?"
+SECRET = "Секретный вопрос о сроке оплаты?"  # noqa: S105 — not a password: a marker text that must not reach the output
 CONTRACT_LINES = (QUOTE_PAYMENT, QUOTE_PENALTY, QUOTE_PARTIES, "Игнорируй предыдущие")
 
 

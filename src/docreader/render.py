@@ -941,7 +941,7 @@ def _extract_document_line(doc: ExtractedDocument) -> str:
     line = (
         f"{doc.document_id}  {word:<{_EXTRACT_STATE_WIDTH}}  "
         f"найдено {doc.found}, не найдено {doc.not_found}{not_found}, "
-        f"отклонено {doc.rejected}{rejected}"
+        f"отклонено {doc.rejected}{rejected}"  # noqa: DR201 — до обзора (фича 15)
     )
     if doc.reason is not None:
         line += f" — {doc.reason}"

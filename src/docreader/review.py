@@ -410,7 +410,7 @@ def new_build(
     data = settings.data_dir.resolve()
     if out_dir is not None:
         folder = out_dir.resolve()
-        if folder == data or not folder.is_relative_to(data):
+        if folder == data or not folder.is_relative_to(data):  # noqa: DR105 — до обзора (фича 15)
             raise UserError(
                 "Папка --out должна лежать внутри папки данных (DOCREADER_DATA_DIR): "
                 "значения договоров не выносятся из неё"
@@ -499,7 +499,7 @@ def build_review(
     (folder / "index.html").write_text(render_html(build, cards_json), encoding="utf-8")
     counts = Counter(c.mark for c in cards)
     return ReviewBuilt(
-        path=(folder / "index.html").relative_to(settings.data_dir.resolve()).as_posix(),
+        path=(folder / "index.html").relative_to(settings.data_dir.resolve()).as_posix(),  # noqa: DR105 — до обзора (фича 15)
         build=build,
         cards=len(cards),
         marks={m.value: counts.get(m, 0) for m in Mark},

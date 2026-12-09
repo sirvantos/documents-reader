@@ -51,7 +51,7 @@ def test_forbid_message(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "url", ["http://192.168.1.5:8082/v1", "http://example.com/v1", "https://a.b/v1"]
+    "url", ["http://192.168.1.5:8082/v1", "http://example.com/v1", "https://a.b/v1"]  # noqa: DR101 — чужой адрес, который защита должна отклонить
 )
 def test_non_local_address_refused_even_with_transport(
     monkeypatch: pytest.MonkeyPatch, url: str

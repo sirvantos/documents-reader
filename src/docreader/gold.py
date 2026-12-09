@@ -454,7 +454,7 @@ def _stored(conn: psycopg.Connection, table: str) -> dict[Pair, StoredGold]:
     has_path = table == "gold_field"
     columns = "f.path, l.kind" if has_path else "'template', l.kind"
     rows = conn.execute(
-        f"SELECT f.document_id, f.field, f.state, f.values_text, f.values_normalized, {columns} "
+        f"SELECT f.document_id, f.field, f.state, f.values_text, f.values_normalized, {columns} "  # noqa: S608 — table from the constant _TABLE, columns are literals
         f"FROM {table} f JOIN gold_load l ON l.id = f.load_id"
     ).fetchall()
     return {
@@ -467,7 +467,7 @@ def _stored(conn: psycopg.Connection, table: str) -> dict[Pair, StoredGold]:
 
 def _sha_of(conn: psycopg.Connection, table: str) -> str:
     rows = conn.execute(
-        f"SELECT document_id, field, state, values_normalized FROM {table}"
+        f"SELECT document_id, field, state, values_normalized FROM {table}"  # noqa: S608 — table from the constant _TABLE or the literal gold_field
     ).fetchall()
     return gold_sha256((d, f, s, tuple(n)) for d, f, s, n in rows)
 
@@ -518,7 +518,7 @@ def load(
     fields = [f for _, f in sorted(parsed.coverage)]
     with conn.transaction():
         conn.execute(
-            f"DELETE FROM {table} WHERE (document_id, field) IN "
+            f"DELETE FROM {table} WHERE (document_id, field) IN "  # noqa: S608 — table from the constant _TABLE or the literal gold_field
             "(SELECT * FROM unnest(%s::text[], %s::text[]))",
             (docs, fields),
         )
@@ -527,7 +527,7 @@ def load(
             "VALUES (%s, %s, %s, %s, %s) RETURNING id",
             (parsed.kind.value, file_name, hashlib.sha256(file_bytes).hexdigest(), "0" * 64,
              Jsonb(counts)),
-        ).fetchone()[0]  # type: ignore[index]
+        ).fetchone()[0]  # type: ignore[index]  # RETURNING gives one row
         for (doc, field), cell in sorted(parsed.values.items()):
             if table == "gold_field":
                 conn.execute(

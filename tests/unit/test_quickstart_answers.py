@@ -28,7 +28,7 @@ qa = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = qa  # @dataclass looks its module up there
 _spec.loader.exec_module(qa)
 
-SECRET = "ВОПРОС-СЕКРЕТ-5521"
+SECRET = "ВОПРОС-СЕКРЕТ-5521"  # noqa: S105 — not a password: marker text that must stay out of the output
 
 
 def write(tmp_path: Path, text: str) -> Path:

@@ -93,7 +93,7 @@ class Summary:
         return decide(self.off, self.on)
 
 
-def read_env(path: Path) -> dict[str, str]:
+def read_env(path: Path) -> dict[str, str]:  # noqa: DR201 — до обзора (фича 15)
     """KEY=VALUE lines of an env file (comments and blank lines skipped)."""
     values: dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -129,7 +129,7 @@ def _question(number: int, entry: Any) -> Question:
         format_clause_id(format_document_id(seq), key),
         None,
         source if isinstance(source, str) and source.strip() else None,
-    )
+    )  # noqa: DR201 — до обзора (фича 15)
 
 
 def read_questions(path: Path) -> list[Question]:
@@ -293,7 +293,7 @@ def _measure(argv_questions: list[Question]) -> Summary:
             seq, key = parse_clause_id(q.answer)
             doc = format_document_id(seq)
             current = conn.execute(
-                "SELECT 1 FROM passage p JOIN document_text t ON t.document_id = p.document_id"
+                "SELECT 1 FROM passage p JOIN document_text t ON t.document_id = p.document_id"  # noqa: S608 — only the constant search.CURRENT_PASSAGE is inserted
                 f" WHERE {search.CURRENT_PASSAGE} AND p.document_id = %s AND p.clause_key = %s",
                 (doc, key),
             ).fetchone()

@@ -85,9 +85,13 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   - The model is set in the skills' frontmatter, no manual switch: clarify has
     `model: fable` and asks its questions with `AskUserQuestion` inside one turn (the
     override ends with the turn); analyze has `model: fable`, `context: fork`,
-    `background: false` and runs as a subagent. Spec Kit generates
-    `.claude/skills/speckit-*`: after a Spec Kit upgrade, restore these frontmatter
-    fields and the «Project override» paragraph in clarify's step 5.
+    `background: false` and runs as a subagent.
+  - Restorable overrides. Spec Kit generates `.claude/skills/speckit-*`; after a Spec Kit
+    upgrade restore each change below (`tests/unit/test_skill_overrides.py` checks the
+    list against the files). The project changes these skills only so, never `ecc:*`:
+    - `speckit-clarify`: frontmatter `model: fable`; «Project override» paragraph in step 5.
+    - `speckit-analyze`: frontmatter `model: fable`, `context: fork`, `background: false`.
+    - `speckit-implement`: «Project override» paragraph at the step that marks tasks `[X]`.
   - Clarify answers a question itself only when the answer follows from a binding
     document (constitution, `docs/tech-context.md`, `docs/field-catalog.md`, the spec
     of an earlier feature) or from survey numbers the analyst pasted in, and records
@@ -109,6 +113,16 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   It reads `tasks.md`, hands each task (or a small group of tightly related tasks)
   to the `implementer` subagent, reviews the result, runs the tests, ruff and mypy, then marks the
   task `[X]`.
+  - Review before `[X]` (feature 15, since 2026-12-09): before marking a task `[X]` the
+    main session gives the task's diff (tests and code together, or the group of tasks
+    handed over together) to `ecc:python-reviewer`; plus `ecc:database-reviewer` when the
+    diff touches `src/docreader/migrations/` or SQL; plus `ecc:security-reviewer` when it
+    touches `config.py`, `guards.py`, a module of `network_modules` or `writer_modules`
+    (`[tool.codecheck]` in `pyproject.toml`) or intake. Each prompt starts with «read
+    `.claude/skills/docreader-review/SKILL.md` first». Findings are fixed in the task or
+    written with a reason in its `tasks.md` line. Tasks that change only documents are
+    not reviewed. `ecc:*` skills and agents are never edited; `ecc:astra-review` is
+    never used (it sends code outside).
   - Default: `implementer` on its own model (Sonnet).
   - Mechanical tasks: pass `model: "haiku"`. These are project scaffolding and config,
     CLI argument wiring, output formatting, and synthetic test-file generators.

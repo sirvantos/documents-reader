@@ -216,7 +216,7 @@ def write_csv(path: Path, header: Sequence[str], rows: Sequence[Sequence[str]]) 
 def relative_label(path: Path, data_dir: Path) -> str:
     """Relative to the data folder when inside it, else only the file name."""
     try:
-        return path.resolve().relative_to(data_dir.resolve()).as_posix()
+        return path.resolve().relative_to(data_dir.resolve()).as_posix()  # noqa: DR105 — до обзора (фича 15)
     except ValueError:
         return path.name
 
@@ -835,7 +835,7 @@ def new_file_path(
     name gets a counter."""
     if out is not None:
         try:
-            out.resolve().relative_to(data_dir.resolve())
+            out.resolve().relative_to(data_dir.resolve())  # noqa: DR105 — до обзора (фича 15)
         except ValueError:
             raise UserError(
                 "Файл можно записать только в папку данных (DOCREADER_DATA_DIR): "

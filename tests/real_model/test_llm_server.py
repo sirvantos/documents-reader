@@ -46,7 +46,7 @@ def _base_text(tmp_path: Path) -> str:
 
 
 def _free_local_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:  # noqa: DR102 — bind на 127.0.0.1: поиск свободного порта
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
 

@@ -184,7 +184,7 @@ def test_address_not_on_this_machine_is_unavailable(
     use_reranker(TableReranker())
     base = _plain_settings(tmp_path)
     settings = dataclasses.replace(
-        base, extraction=dataclasses.replace(base.extraction, base_url="http://10.1.2.3:8080/v1")
+        base, extraction=dataclasses.replace(base.extraction, base_url="http://10.1.2.3:8080/v1")  # noqa: DR101 — чужой адрес, который защита должна отклонить
     )
     s = _by_service(service_statuses(settings))
     assert s["llm"].state == "unavailable"

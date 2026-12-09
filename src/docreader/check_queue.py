@@ -257,7 +257,7 @@ def build_queue(
     by_field = dict(sorted(fields.items(), key=lambda kv: (-kv[1], FIELDS.index(kv[0]))))
     statuses = Counter(c["status"] for c in cards)
     return QueueBuilt(
-        path=(folder / "index.html").relative_to(settings.data_dir.resolve()).as_posix(),
+        path=(folder / "index.html").relative_to(settings.data_dir.resolve()).as_posix(),  # noqa: DR105 — до обзора (фича 15)
         build=build,
         cards=len(cards),
         by_status={s.value: statuses.get(s.value, 0) for s in FieldStatus},

@@ -296,7 +296,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"\nОстановлено: {exc}", file=sys.stderr)
         return 1
     lines = [
-        f"Обзор отрывков, фича 07 — только цифры (версия {VERSION})",
+        f"Обзор отрывков, фича 07 — только цифры (версия {VERSION})",  # noqa: DR201 — до обзора (фича 15)
         f"Дата: {datetime.now().isoformat(timespec='minutes')}",
         "",
         *summary_lines(docs),

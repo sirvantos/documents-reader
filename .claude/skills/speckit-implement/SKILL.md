@@ -173,6 +173,7 @@ You **MUST** consider the user input before proceeding (if not empty).
    - Provide clear error messages with context for debugging
    - Suggest next steps if implementation cannot proceed
    - **IMPORTANT** For completed tasks, make sure to mark the task off as [X] in the tasks file.
+   - **Project override (documents-reader):** before marking a task `[X]`, have its diff reviewed as `CLAUDE.md` «Model routing» says («Review before `[X]`»): `ecc:python-reviewer`, plus the database and security reviewers where that rule names them, each told to read `.claude/skills/docreader-review/SKILL.md` first; fix the findings or write them with a reason in the task's line. Tasks that change only documents are not reviewed.
 
 9. Completion validation:
    - Verify all required tasks are completed

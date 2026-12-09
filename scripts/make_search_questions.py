@@ -64,7 +64,7 @@ def collect(conn: psycopg.Connection) -> tuple[list[Candidate], int]:
     """Found fields whose quote clause is a current passage of the document's current text,
     and the number of found fields that are not (their answer could not be searched)."""
     rows = conn.execute(
-        "SELECT f.document_id, f.clause_key, f.field,"
+        "SELECT f.document_id, f.clause_key, f.field,"  # noqa: S608 — only the constant search.CURRENT_PASSAGE is inserted
         " EXISTS (SELECT 1 FROM passage p JOIN document_text t"
         "  ON t.document_id = p.document_id"
         f"  WHERE {search.CURRENT_PASSAGE}"

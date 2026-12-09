@@ -278,7 +278,7 @@ def test_output_guard_on_a_name_question(cli, db, use_model, ids) -> None:  # ty
 # --- outcomes that are not an answer (T016, US3; research R-8, R-9; contracts/cli.md) ---
 
 
-SECRET_REASON = "нет сведений о подписанте ООО «Бета» по договору К-21/2026"
+SECRET_REASON = "нет сведений о подписанте ООО «Бета» по договору К-21/2026"  # noqa: S105 — not a password: a marker text that must not reach the output
 
 
 @pytest.fixture
@@ -352,7 +352,7 @@ def test_retry_shown_in_the_first_line(cli, db, use_model, ids) -> None:  # type
 
 
 def test_rejected_after_the_retry(cli, db, use_model, ids) -> None:  # type: ignore[no-untyped-def]
-    secret = "цена договора К-21/2026"
+    secret = "цена договора К-21/2026"  # noqa: S105 — not a password: a marker text that must not reach the output
     model = use_model(ScriptedModel(
         reply(action="count", field=secret, op="gt", value="0"),
         reply(action="count", field="amount_with_vat", op="contains", value="0")))

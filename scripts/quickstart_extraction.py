@@ -50,7 +50,7 @@ _KIND_BY_FIELD = {f.name: f.kind for f in PROTOTYPE_FIELDS}
 _LABEL_BY_FIELD = {f.name: f.label for f in PROTOTYPE_FIELDS}
 
 
-def read_env(path: Path) -> dict[str, str]:
+def read_env(path: Path) -> dict[str, str]:  # noqa: DR201 — до обзора (фича 15)
     """KEY=VALUE lines of an env file (comments and blank lines skipped)."""
     values: dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():

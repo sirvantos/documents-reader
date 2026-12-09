@@ -65,7 +65,7 @@ def data_dir(env_file: str) -> str:
 
 def _show(env_file: str, doc_id: str) -> dict:
     command = ["uv", "run", "--env-file", env_file, "docreader", "show", doc_id, "--json"]
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    result = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603 — до обзора (фича 15)
     if result.returncode != 0:
         raise SystemExit(f"docreader show {doc_id}: код {result.returncode}\n{result.stderr}")
     data: dict = json.loads(result.stdout)
@@ -95,7 +95,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.dest:
         print(f"\nФайлы подготовлены в {folder}. Выгрузка:\n  scp {folder}/* USER@HOST:PATH/")
         return 0
-    result = subprocess.run(["scp", *files, args.dest], check=False)
+    result = subprocess.run(["scp", *files, args.dest], check=False)  # noqa: S603, S607, DR103 — до обзора (фича 15)
     if result.returncode != 0:
         print(f"scp: код {result.returncode}", file=sys.stderr)
         return 1

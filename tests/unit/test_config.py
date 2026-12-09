@@ -369,3 +369,92 @@ def test_bad_table_settings_rejected(data_dir: Path, text: str, key: str) -> Non
     write_settings(data_dir, text)
     with pytest.raises(EnvironmentProblem, match=rf"settings\.toml.*table\.{key}"):
         load_settings(env_for(data_dir))
+
+
+# --- inside_data_dir: the one «inside the data folder» check (feature 15, DR105) ----------
+
+
+def test_inside_data_dir_accepts_a_path_inside(tmp_path: Path) -> None:
+    from docreader.config import inside_data_dir
+
+    data = tmp_path / "data"
+    (data / "checks").mkdir(parents=True)
+    target = data / "checks" / "queue-1"
+    assert inside_data_dir(target, data) == target.resolve()
+
+
+@pytest.mark.parametrize("outside", ["../elsewhere", "/etc", "checks/../../x"])
+def test_inside_data_dir_rejects_a_path_outside(tmp_path: Path, outside: str) -> None:
+    from docreader.config import inside_data_dir
+    from docreader.errors import UserError
+
+    data = tmp_path / "data"
+    data.mkdir()
+    target = Path(outside) if outside.startswith("/") else data / outside
+    with pytest.raises(UserError) as err:
+        inside_data_dir(target, data)
+    assert "папк" in str(err.value)
+
+
+def test_inside_data_dir_rejects_the_folder_itself_unless_allowed(tmp_path: Path) -> None:
+    from docreader.config import inside_data_dir
+    from docreader.errors import UserError
+
+    data = tmp_path / "data"
+    data.mkdir()
+    with pytest.raises(UserError):
+        inside_data_dir(data, data)
+    assert inside_data_dir(data, data, allow_root=True) == data.resolve()
+
+
+def test_inside_data_dir_follows_symlinks_out(tmp_path: Path) -> None:
+    from docreader.config import inside_data_dir
+    from docreader.errors import UserError
+
+    data = tmp_path / "data"
+    data.mkdir()
+    (tmp_path / "outside").mkdir()
+    (data / "link").symlink_to(tmp_path / "outside")
+    with pytest.raises(UserError):
+        inside_data_dir(data / "link" / "page.html", data)
+
+
+def test_inside_data_dir_rejects_a_sibling_with_the_same_prefix(tmp_path: Path) -> None:
+    from docreader.config import inside_data_dir
+    from docreader.errors import UserError
+
+    data = tmp_path / "data"
+    data.mkdir()
+    with pytest.raises(UserError):
+        inside_data_dir(tmp_path / "data2" / "x.csv", data)
+
+
+def test_inside_data_dir_resolves_a_relative_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from docreader.config import inside_data_dir
+    from docreader.errors import UserError
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.chdir(data)
+    assert inside_data_dir(Path("eval/x.csv"), data) == (data / "eval" / "x.csv").resolve()
+    with pytest.raises(UserError):
+        inside_data_dir(Path("../x.csv"), data)
+
+
+def test_inside_data_dir_accepts_a_link_that_stays_inside(tmp_path: Path) -> None:
+    from docreader.config import inside_data_dir
+
+    data = tmp_path / "data"
+    (data / "real").mkdir(parents=True)
+    (data / "link").symlink_to(data / "real")
+    assert inside_data_dir(data / "link" / "x.csv", data) == (data / "real" / "x.csv").resolve()
+
+
+def test_inside_data_dir_turns_a_bad_path_into_a_user_error(tmp_path: Path) -> None:
+    from docreader.config import inside_data_dir
+    from docreader.errors import UserError
+
+    with pytest.raises(UserError):
+        inside_data_dir(Path("a\0b"), tmp_path)

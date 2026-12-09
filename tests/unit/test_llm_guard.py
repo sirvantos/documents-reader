@@ -75,7 +75,7 @@ def test_real_transport_allowed_when_not_forbidden(monkeypatch: pytest.MonkeyPat
 # --- only this machine (principle I) ----------------------------------------------------
 
 
-@pytest.mark.parametrize("url", ["http://10.0.0.5:8080/v1", "https://api.openai.com/v1"])
+@pytest.mark.parametrize("url", ["http://10.0.0.5:8080/v1", "https://api.openai.com/v1"])  # noqa: DR101 — чужой адрес, который защита должна отклонить
 @pytest.mark.parametrize("with_transport", [False, True])
 def test_non_local_url_refused(
     monkeypatch: pytest.MonkeyPatch, url: str, with_transport: bool
@@ -94,7 +94,7 @@ def test_load_client_uses_the_config_check() -> None:
 
 
 def test_openai_environment_does_not_change_the_address(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://10.9.9.9:1/v1")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://10.9.9.9:1/v1")  # noqa: DR101 — чужой адрес, который защита должна отклонить
     monkeypatch.setenv("OPENAI_API_KEY", "sk-real-looking")
     model = ScriptedModel('{"x": 1}')
     llm.load_client(settings(), transport=model.transport).extract(MESSAGES, Probe)
@@ -318,5 +318,5 @@ def test_non_local_url_is_not_models_forbidden(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(llm.openai, "OpenAI", _no_client)
     with pytest.raises(EnvironmentProblem) as exc:
-        llm.load_client(settings(base_url="http://10.0.0.5:8080/v1"))
+        llm.load_client(settings(base_url="http://10.0.0.5:8080/v1"))  # noqa: DR101 — чужой адрес, который защита должна отклонить
     assert not isinstance(exc.value, ModelsForbidden)

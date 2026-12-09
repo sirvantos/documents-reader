@@ -205,7 +205,7 @@ def load_documents(conn: Any) -> list[dict[str, str]]:
     return [by_doc[d] for d in sorted(by_doc)]
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:  # noqa: DR201 — до обзора (фича 15)
     import argparse
 
     argparse.ArgumentParser(

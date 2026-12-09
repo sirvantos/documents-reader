@@ -392,7 +392,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         settings = load_settings()
         folder = Path(args.folder) if args.folder else settings.data_dir / "ocr-eval"
-        if not folder.resolve().is_relative_to(settings.data_dir.resolve()):
+        if not folder.resolve().is_relative_to(settings.data_dir.resolve()):  # noqa: DR105 — до обзора (фича 15)
             raise Stop("папка замера должна лежать в папке данных (там реальные тексты)")
         conn = db.connect(settings)
         db.ensure_schema_current(conn)
