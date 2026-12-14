@@ -1,14 +1,17 @@
-"""Rule checks and field statuses of the six prototype fields (feature 06).
+"""Rule checks and field statuses of the extracted fields (feature 06; feature 16).
 
-The schema of migration 0008 and its enums; the rules, statuses and commands come in the
-tasks that follow (specs/010-rule-checks/research.md).
+The schema of migration 0008 and its enums; the rules, statuses and commands
+(specs/010-rule-checks/research.md). Feature 16 (specs/022-vat-currency-fields, research
+R-6) adds the group «НДС и валюта»: its fields get statuses when their rows exist (a
+contract not yet given the group is checked on its six fields), the VAT amount and the sum
+are checked against the extracted rate, and the check of feature 06 stays as the fallback
+when the VAT amount was not found.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -23,11 +26,12 @@ import psycopg
 from docreader import catalog, numwords, runs, stages, textnorm, values
 from docreader.config import CheckSettings, Settings
 from docreader.errors import UserError
+from docreader.fields import EXTRACTED_FIELDS, EXTRACTED_NAMES
 from docreader.ids import parse_document_id
 from docreader.stages import RunStage, Stage, State
 
 # Changes with any change of a rule or of the status table (research R-2).
-CHECKS_VERSION = "06.1"
+CHECKS_VERSION = "16.1"
 
 
 class RuleOutcome(StrEnum):
@@ -68,7 +72,11 @@ class FieldRow:
 
 @dataclass(frozen=True)
 class DocFields:
-    """The six prototype fields of a contract (by field name) and its clean text."""
+    """The extracted fields of a contract (by field name) and its clean text.
+
+    The six prototype fields are always there; the three of the group «НДС и валюта» only
+    once the contract was given them (feature 16): rules treat a missing row as no value.
+    """
 
     rows: dict[str, FieldRow]
     text: str
@@ -93,19 +101,22 @@ class Rule:
 
 _PASSED = RuleCheck(RuleOutcome.PASSED, None)
 _AMOUNTS = ("amount_without_vat", "amount_with_vat")
+_SUMS = (*_AMOUNTS, "vat_amount")  # the fields of kind amount
 _PARTIES = ("customer_name_short", "contractor_name_short")
-_REQUIRED = (
-    "contract_number", "customer_name_short", "contractor_name_short",
-    "amount_without_vat", "amount_with_vat",
-)
-_ALL = (*_REQUIRED, "contract_end_date")
+_REQUIRED = tuple(f.name for f in EXTRACTED_FIELDS if f.required)
+_ALL = EXTRACTED_NAMES
 
 
-def _present(row: FieldRow) -> str | None:
+def _present(row: FieldRow | None) -> str | None:
     """The normalized value of a found field, None when there is no value to check."""
-    if row.result == "found" and row.value_normalized is not None:
+    if row is not None and row.result == "found" and row.value_normalized is not None:
         return row.value_normalized
     return None
+
+
+def _value(doc: DocFields, name: str) -> str | None:
+    """`_present` of a field that may have no row (the group before it was extracted)."""
+    return _present(doc.rows.get(name))
 
 
 def _no_value() -> RuleCheck:
@@ -113,17 +124,22 @@ def _no_value() -> RuleCheck:
 
 
 def _required(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
-    return {
-        name: RuleCheck(RuleOutcome.VIOLATED, "required_missing")
-        if doc.rows[name].result == "not_found" else _PASSED
-        for name in _REQUIRED
-    }
+    out: dict[str, RuleCheck] = {}
+    for name in _REQUIRED:
+        row = doc.rows.get(name)
+        if row is None:
+            out[name] = _no_value()
+        elif row.result == "not_found":
+            out[name] = RuleCheck(RuleOutcome.VIOLATED, "required_missing")
+        else:
+            out[name] = _PASSED
+    return out
 
 
 def _kind_valid(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
     out: dict[str, RuleCheck] = {}
     for name in _ALL:
-        value = _present(doc.rows[name])
+        value = _value(doc, name)
         if value is None:
             out[name] = _no_value()
             continue
@@ -138,8 +154,8 @@ def _kind_valid(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]
 
 def _amount_positive(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
     out: dict[str, RuleCheck] = {}
-    for name in _AMOUNTS:
-        value = _present(doc.rows[name])
+    for name in _SUMS:
+        value = _value(doc, name)
         if value is None:
             out[name] = _no_value()
         elif Decimal(value) <= 0:
@@ -152,10 +168,10 @@ def _amount_positive(doc: DocFields, settings: CheckSettings) -> dict[str, RuleC
 def _amount_words(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
     """The words in brackets with the amount spell its roubles (research R-3)."""
     out: dict[str, RuleCheck] = {}
-    for name in _AMOUNTS:
-        row = doc.rows[name]
+    for name in _SUMS:
+        row = doc.rows.get(name)
         value = _present(row)
-        if value is None:
+        if row is None or value is None:
             out[name] = _no_value()
             continue
         words = numwords.words_of_amount(row.value_text or "", row.after)
@@ -172,33 +188,101 @@ def _amount_words(doc: DocFields, settings: CheckSettings) -> dict[str, RuleChec
     return out
 
 
-_RATE = re.compile(r"НДС\W{0,3}(\d{1,2}(?:[.,]\d+)?)\s*%", re.IGNORECASE)
-_EXEMPT = re.compile(r"не\s+облага", re.IGNORECASE)
 _KOPECK = Decimal("0.01")
+_EXEMPT = RuleCheck(RuleOutcome.NOT_APPLIED, "exempt")
+
+
+def _kopecks(amount: Decimal) -> Decimal:
+    return amount.quantize(_KOPECK, rounding=ROUND_HALF_UP)
+
+
+def _rate(doc: DocFields) -> Decimal | None:
+    """The extracted VAT rate (`vat_rate`, feature 16), None when it was not found."""
+    value = _value(doc, "vat_rate")
+    return None if value is None else Decimal(value)
 
 
 def _vat_consistent(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
-    """With VAT = without VAT × (1 + rate), rounded half up to the kopeck (research R-4).
+    """The fallback of feature 06 (FR-003a): with VAT = without VAT × (1 + rate), rounded half
+    up to the kopeck, only when the VAT amount was not found (research R-6).
 
-    The rate is the first one written in the quotes of the two amounts, else
-    `[checks] vat_rate`; «не облагается» in the text wins over a missing amount.
+    The rate is the extracted one, else the first written in the quotes of the two amounts,
+    else `[checks] vat_rate`; its source is part of the reason (`rate_source:…`) whether the
+    check passes or not. A rate of 0 — or, without an extracted rate, a phrase of
+    `values.NO_VAT` in the text — means the check does not apply.
     """
-    if _EXEMPT.search(doc.text):
-        return dict.fromkeys(_AMOUNTS, RuleCheck(RuleOutcome.NOT_APPLIED, "exempt"))
-    without, with_vat = (_present(doc.rows[name]) for name in _AMOUNTS)
+    if _value(doc, "vat_amount") is not None:
+        return dict.fromkeys(_AMOUNTS, RuleCheck(RuleOutcome.NOT_APPLIED, "vat_amount_found"))
+    rate = _rate(doc)
+    if rate == 0 or (rate is None and values.NO_VAT.search(doc.text)):
+        return dict.fromkeys(_AMOUNTS, _EXEMPT)
+    without, with_vat = (_value(doc, name) for name in _AMOUNTS)
     if without is None or with_vat is None:
         return dict.fromkeys(_AMOUNTS, RuleCheck(RuleOutcome.NOT_APPLIED, "one_amount"))
-    quotes = " ".join(doc.rows[name].quote or "" for name in _AMOUNTS)
-    m = _RATE.search(quotes)
-    rate = Decimal(m.group(1).replace(",", ".")) if m else Decimal(str(settings.vat_rate))
-    expected = (Decimal(without) * (1 + rate / 100)).quantize(_KOPECK, rounding=ROUND_HALF_UP)
-    if expected != Decimal(with_vat):
-        return dict.fromkeys(_AMOUNTS, RuleCheck(RuleOutcome.VIOLATED, "vat_mismatch"))
-    return dict.fromkeys(_AMOUNTS, _PASSED)
+    source = "extracted"
+    if rate is None:
+        quoted = values.vat_rates_in(" ".join(doc.rows[name].quote or "" for name in _AMOUNTS))
+        source = "quote" if quoted else "setting"
+        rate = Decimal(quoted[0]) if quoted else Decimal(str(settings.vat_rate))
+    reason = f"rate_source:{source}"
+    if _kopecks(Decimal(without) * (1 + rate / 100)) != Decimal(with_vat):
+        return dict.fromkeys(_AMOUNTS, RuleCheck(RuleOutcome.VIOLATED, f"vat_mismatch;{reason}"))
+    return dict.fromkeys(_AMOUNTS, RuleCheck(RuleOutcome.PASSED, reason))
+
+
+def _vat_amount_matches(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
+    """VAT = without VAT × the extracted rate / 100, half up to the kopeck, exactly (FR-003)."""
+    vat, without, rate = _value(doc, "vat_amount"), _value(doc, "amount_without_vat"), _rate(doc)
+    if vat is None:
+        return {"vat_amount": _no_value()}
+    if rate == 0:
+        return {"vat_amount": _EXEMPT}
+    if without is None:
+        return {"vat_amount": RuleCheck(RuleOutcome.NOT_APPLIED, "one_amount")}
+    if rate is None:
+        return {"vat_amount": RuleCheck(RuleOutcome.NOT_APPLIED, "no_rate")}
+    if _kopecks(Decimal(without) * rate / 100) != Decimal(vat):
+        return {"vat_amount": RuleCheck(RuleOutcome.VIOLATED, "vat_mismatch_amount")}
+    return {"vat_amount": _PASSED}
+
+
+def _with_vat_sum(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
+    """With VAT = without VAT + VAT, exactly (FR-003); not for a contract without VAT."""
+    with_vat = _value(doc, "amount_with_vat")
+    without, vat = _value(doc, "amount_without_vat"), _value(doc, "vat_amount")
+    if with_vat is None:
+        return {"amount_with_vat": _no_value()}
+    if _rate(doc) == 0:
+        return {"amount_with_vat": _EXEMPT}
+    if without is None or vat is None:
+        return {"amount_with_vat": RuleCheck(RuleOutcome.NOT_APPLIED, "one_amount")}
+    if Decimal(without) + Decimal(vat) != Decimal(with_vat):
+        return {"amount_with_vat": RuleCheck(RuleOutcome.VIOLATED, "sum_mismatch")}
+    return {"amount_with_vat": _PASSED}
+
+
+def _vat_rate_listed(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
+    """The extracted rate is one of `[checks] vat_rates` (FR-004b)."""
+    rate = _rate(doc)
+    if rate is None:
+        return {"vat_rate": _no_value()}
+    if rate not in {Decimal(str(allowed)) for allowed in settings.vat_rates}:
+        return {"vat_rate": RuleCheck(RuleOutcome.VIOLATED, "rate_not_listed")}
+    return {"vat_rate": _PASSED}
+
+
+def _currency_rub(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
+    """The first stage assumes roubles: a price in another currency needs review (FR-004)."""
+    currency = _value(doc, "currency")
+    if currency is None:
+        return {"currency": _no_value()}
+    if currency != "RUB":
+        return {"currency": RuleCheck(RuleOutcome.VIOLATED, "currency_not_rub")}
+    return {"currency": _PASSED}
 
 
 def _parties_differ(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
-    a, b = (_present(doc.rows[name]) for name in _PARTIES)
+    a, b = (_value(doc, name) for name in _PARTIES)
     if a is None or b is None:
         return dict.fromkeys(_PARTIES, RuleCheck(RuleOutcome.NOT_APPLIED, "one_party"))
     if values.same_value(catalog.field("customer_name_short"), a, b):
@@ -207,7 +291,7 @@ def _parties_differ(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCh
 
 
 def _end_date_range(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
-    value = _present(doc.rows["contract_end_date"])
+    value = _value(doc, "contract_end_date")
     if value is None:
         return {"contract_end_date": _no_value()}
     low = date.fromisoformat(settings.end_date_min)
@@ -220,12 +304,31 @@ def _end_date_range(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCh
 RULES: tuple[Rule, ...] = (
     Rule("required", _REQUIRED, _required),
     Rule("kind_valid", _ALL, _kind_valid),
-    Rule("amount_positive", _AMOUNTS, _amount_positive),
-    Rule("amount_words", _AMOUNTS, _amount_words),
+    Rule("amount_positive", _SUMS, _amount_positive),
+    Rule("amount_words", _SUMS, _amount_words),
     Rule("vat_consistent", _AMOUNTS, _vat_consistent),
+    Rule("vat_amount_matches", ("vat_amount",), _vat_amount_matches),
+    Rule("with_vat_sum", ("amount_with_vat",), _with_vat_sum),
+    Rule("vat_rate_listed", ("vat_rate",), _vat_rate_listed),
+    Rule("currency_rub", ("currency",), _currency_rub),
     Rule("parties_differ", _PARTIES, _parties_differ),
     Rule("end_date_range", ("contract_end_date",), _end_date_range),
 )
+
+# The words of the reasons of feature 16 for the analyst (spec, scenarios 2.7 and 3).
+REASON_LABELS: dict[str, str] = {
+    "vat_mismatch_amount": "сумма НДС не равна цене без НДС × ставка",
+    "sum_mismatch": "цена с НДС не равна цене без НДС + НДС",
+    "rate_not_listed": "ставка не из списка",
+    "currency_not_rub": "валюта не соответствует допущению",
+}
+
+
+def reason_text(reason: str) -> str:
+    """A stored status reason (`rule:code`) with the words of its code, when it has them."""
+    code = reason.split(":", 1)[-1]
+    label = REASON_LABELS.get(code)
+    return f"{reason} ({label})" if label else reason
 
 
 def apply(code: str, doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
@@ -295,6 +398,8 @@ def evaluate_document(
     """
     base = _evaluate_without_decisions(doc, settings, document_needs_review)
     for field, decision in (decisions or {}).items():
+        if field not in base:  # a decision on a field whose rows are gone
+            continue
         row = doc.rows[field]
         ev = base[field]
         same = (row.result, row.value_normalized) == (
@@ -314,14 +419,16 @@ def evaluate_document(
 def _evaluate_without_decisions(
     doc: DocFields, settings: CheckSettings, document_needs_review: bool
 ) -> dict[str, FieldEvaluation]:
-    """Rows 3–7 of research R-6."""
+    """Rows 3–7 of research R-6, for the fields that have a row (feature 16: the group only
+    once extracted)."""
+    present = [f for f in FIELDS if f in doc.rows]
     outcomes: dict[str, dict[str, RuleCheck]] = {f: {} for f in FIELDS}
     for rule in RULES:
         for field, check in rule.fn(doc, settings).items():
             outcomes[field][rule.code] = check
     flags = (DOCUMENT_NEEDS_REVIEW,) if document_needs_review else ()
     out: dict[str, FieldEvaluation] = {}
-    for field in FIELDS:
+    for field in present:
         result = doc.rows[field].result
         if result in ("rejected", "failed"):
             checks = {r.code: RuleCheck(RuleOutcome.NOT_APPLIED, result) for r in _rules_of(field)}
@@ -445,16 +552,18 @@ def document_needs_review(conn: psycopg.Connection, doc_id: str) -> bool:
 def stored_status(conn: psycopg.Connection, doc_id: str) -> StoredStatus | None:
     """What the stored statuses were computed from; None when incomplete or inconsistent."""
     rows = conn.execute(
-        "SELECT extraction_run_id, checks_version, settings_sha256, count(*)"
+        "SELECT extraction_run_id, checks_version, settings_sha256, count(*),"
+        " (SELECT count(*) FROM field_value v WHERE v.document_id = %s)"
         " FROM field_status WHERE document_id = %s"
         " GROUP BY extraction_run_id, checks_version, settings_sha256",
-        (doc_id,),
+        (doc_id, doc_id),
     ).fetchall()
     if len(rows) != 1:
         return None
     (only,) = rows
-    run_id, checks_version, settings_sha, field_count = only
-    if field_count != len(FIELDS):
+    run_id, checks_version, settings_sha, field_count, value_count = only
+    # one status per extracted row: six, or nine once the group was extracted (feature 16)
+    if field_count != value_count:
         return None
     return StoredStatus(run_id, checks_version, settings_sha)
 

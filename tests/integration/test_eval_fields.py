@@ -63,7 +63,8 @@ def setup(cli, db, tmp_path: Path, use_model):  # type: ignore[no-untyped-def]
         (d1, "contractor_name_short"): ABSENT,  # invented
         (d1, "amount_with_vat"): value("1 440 000", "1440000.00"),  # missed, rejected
         (d1, "amount_without_vat"): value("1 200 000", "1200000.00"),  # missed
-        (d1, "vat_rate"): value("20", "20"),  # no_result: not extracted
+        (d1, "vat_rate"): value("20", "20"),  # missed: extracted since feature 16, not found
+        (d1, "signing_date"): value("1 марта 2026 г.", "2026-03-01"),  # no_result: not extracted
         (d2, "contract_number"): value("ДП-17/2026", "ДП-17/2026"),  # no_result: stale
         (d3, "contract_number"): value("Х-1", "Х-1"),  # no_result: not run
     }
@@ -103,7 +104,8 @@ def test_one_case_of_every_outcome(cli, db, setup) -> None:  # type: ignore[no-u
     # customer_name_short is marked for D-0001 only: D-0002 has no gold row for it
     assert got[f"{d2}/customer_name_short"] == ("unlabeled", [])
     assert f"{d1}/contract_end_date" not in got  # no gold row at all: not in the default set
-    assert got[f"{d1}/vat_rate"] == ("no_result", ["not_extracted"])
+    assert got[f"{d1}/vat_rate"] == ("missed", [])
+    assert got[f"{d1}/signing_date"] == ("no_result", ["not_extracted"])
     assert got[f"{d2}/contract_number"] == ("no_result", ["stale"])
     assert got[f"{d3}/contract_number"] == ("no_result", ["not_run"])
 
@@ -111,7 +113,7 @@ def test_one_case_of_every_outcome(cli, db, setup) -> None:  # type: ignore[no-u
 def test_pairs_are_all_documents_times_the_marked_fields(cli, db, setup) -> None:  # type: ignore[no-untyped-def]
     report = run_fields(cli)
     marked = {"contract_number", "customer_name_short", "contractor_name_short",
-              "amount_with_vat", "amount_without_vat", "vat_rate"}
+              "amount_with_vat", "amount_without_vat", "vat_rate", "signing_date"}
     assert report["pairs"] == 3 * len(marked)
     assert len(cases(db, report["record"])) == report["pairs"]
     assert sum(report["counts"].values()) == report["pairs"]  # SC-002

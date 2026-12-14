@@ -19,6 +19,7 @@ from docreader import checks, llm, registry
 from docreader.checks import CellState, FieldStatus
 from docreader.config import Settings
 from docreader.errors import UserError
+from docreader.fields import FIELD_NAMES
 from docreader.ids import format_clause_id
 from docreader.runs import code_version
 from docreader.table_prompt import (
@@ -52,7 +53,9 @@ __all__ = [
     "translate",
 ]
 
-FIELDS = checks.FIELDS
+# The six prototype fields: the questions of feature 10 do not know the group «НДС и валюта»
+# (feature 16, research R-3 — its own prompt version and recordings come later).
+FIELDS = FIELD_NAMES
 
 
 def _whole(state: CellState) -> dict[str, Cell]:

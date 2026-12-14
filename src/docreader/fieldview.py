@@ -15,7 +15,8 @@ from psycopg.rows import dict_row
 from docreader import checks
 from docreader.config import Settings
 from docreader.errors import UserError
-from docreader.fields import PROTOTYPE_FIELDS
+from docreader.fields import DISPLAY_NAMES, VAT_NAMES
+from docreader.fields import spec as field_spec
 from docreader.ids import format_clause_id
 from docreader.quality import LOW_QUALITY
 from docreader.registry import _not_found, find_document
@@ -73,7 +74,7 @@ class FieldsView:
     run_started_at: datetime
     model: str | None
     prompt_version: str | None
-    fields: list[FieldView]  # the six prototype fields in catalog order
+    fields: list[FieldView]  # the extracted fields in catalog order
     # the text sum the values were taken from (equal to the current one); the default only
     # serves hand-built views in render tests
     text_sha256: str = ""
@@ -177,9 +178,12 @@ def load_fields(conn: psycopg.Connection, seq: int) -> FieldsView:
     }
     by_field = {r["field"]: r for r in rows}
     views = []
-    for spec in PROTOTYPE_FIELDS:
-        r = by_field.get(spec.name)
+    for name in DISPLAY_NAMES:
+        spec = field_spec(name)
+        r = by_field.get(name)
         if r is None:
+            if name in VAT_NAMES:
+                continue  # extracted before feature 16 and not yet backfilled
             raise UserError(
                 f"Поля {doc_id} неполные ({spec.name}) — выполните docreader extract {doc_id}"
             )

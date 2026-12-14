@@ -8,10 +8,12 @@ and its answers are built here from the truth of the variant (R-14).
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
 
+from docreader.fields import FIELD_NAMES
 from tests.integration.test_read import add_files
 from tests.synthetic import make_pdfs as mk
 
@@ -73,12 +75,17 @@ def add_variants(cli, folder: Path, *variants: str) -> list[str]:
     return ids
 
 
-def field_rows(db, doc_id: str) -> dict[str, dict[str, Any]]:
+def field_rows(
+    db, doc_id: str, fields: Sequence[str] = FIELD_NAMES
+) -> dict[str, dict[str, Any]]:
+    """The `field_value` rows of a document by field; the prototype fields unless `fields`
+    names others (feature 16: the group «НДС и валюта» is `VAT_NAMES`)."""
     cur = db.execute(
         "SELECT field, result, value_text, value_normalized, quote, quote_start, quote_end,"
         " clause_key, page, pages, reason, proposed_value, proposed_quote, proposed_clause,"
-        " source_text_sha256, run_id FROM field_value WHERE document_id = %s ORDER BY field",
-        (doc_id,),
+        " source_text_sha256, run_id FROM field_value WHERE document_id = %s"
+        " AND field = ANY(%s) ORDER BY field",
+        (doc_id, list(fields)),
     )
     names = [c.name for c in cur.description]
     return {r[0]: dict(zip(names, r, strict=True)) for r in cur.fetchall()}

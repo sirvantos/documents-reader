@@ -24,8 +24,7 @@ import json  # noqa: E402
 import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-from tests.fakes.llm import ScriptedModel  # noqa: E402
-from tests.integration.check_fixtures import CHECK_ANSWERS, add_check_contracts  # noqa: E402
+from tests.integration.check_fixtures import add_check_contracts, check_model  # noqa: E402
 
 TYPED = "1 200 000,00"
 
@@ -33,7 +32,7 @@ TYPED = "1 200 000,00"
 def _flow(cli, db, use_model, data_dir: Path, tmp_path: Path) -> dict[str, str]:  # type: ignore[no-untyped-def]
     ids = add_check_contracts(cli, tmp_path / "in")
     for name, doc in ids.items():
-        use_model(ScriptedModel(CHECK_ANSWERS[name]))
+        use_model(check_model(name))
         assert cli("extract", doc).exit_code == 0
     assert cli("check").exit_code == 0
     queue = json.loads(cli("check", "queue", "--json").stdout)
@@ -92,7 +91,7 @@ def test_checks_of_a_working_set_size_take_under_a_minute(cli, use_model, tmp_pa
     # SC-004: 56 documents; here 9 synthetic documents checked 7 times over = 63 document checks
     ids = add_check_contracts(cli, tmp_path / "in")
     for name, doc in ids.items():
-        use_model(ScriptedModel(CHECK_ANSWERS[name]))
+        use_model(check_model(name))
         assert cli("extract", doc).exit_code == 0
     started = time.monotonic()
     for _ in range(7):

@@ -10,14 +10,14 @@ contract. The connection is autocommit: each function writes in one explicit tra
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 
 import psycopg
 
 from docreader import checks, runs, stages
 from docreader.config import Settings
-from docreader.fields import FIELD_NAMES, PROTOTYPE_FIELDS
+from docreader.fields import FIELD_NAMES, PROTOTYPE_FIELDS, FieldSpec
 from docreader.stages import RunStage, Stage, State
 
 VARIANTS: tuple[str, ...] = ("not_found", "rejected")
@@ -69,16 +69,18 @@ def insert_extraction(
     document_id: str,
     *,
     variants: Mapping[str, str] | None = None,
+    fields: Sequence[FieldSpec] = PROTOTYPE_FIELDS,
 ) -> int:
-    """Insert a synthetic extraction run with six field_value rows; return the run id.
+    """Insert a synthetic extraction run with a field_value row per field; return the run id.
 
-    Every prototype field is `found` unless `variants` maps it to `not_found` or
-    `rejected`. Found values take the text spans of the document in order (the i-th
+    `fields`: the six prototype fields by default; `EXTRACTED_FIELDS` adds the group «НДС и
+    валюта» (feature 16). Every field is `found` unless `variants` maps it to `not_found`
+    or `rejected`. Found values take the text spans of the document in order (the i-th
     field takes the i-th span). The stage `extraction` of the document is set to done
     with this run, as the extract command does.
     """
     chosen = dict(variants or {})
-    unknown = set(chosen) - set(FIELD_NAMES)
+    unknown = set(chosen) - {spec.name for spec in fields}
     if unknown:
         raise ValueError(f"unknown fields: {sorted(unknown)}")
     wrong = {v for v in chosen.values() if v not in VARIANTS}
@@ -89,13 +91,13 @@ def insert_extraction(
         "SELECT start, end_, page_number FROM text_span WHERE document_id = %s ORDER BY start",
         (document_id,),
     ).fetchall()
-    if len(spans) < len(PROTOTYPE_FIELDS):
-        raise ValueError(f"{document_id} needs {len(PROTOTYPE_FIELDS)} text spans")
+    if len(spans) < len(fields):
+        raise ValueError(f"{document_id} needs {len(fields)} text spans")
 
     with conn.transaction():
         run_id = runs.start_run(conn, RunStage.EXTRACTION, {})
         rows: list[tuple] = []
-        for index, spec in enumerate(PROTOTYPE_FIELDS):
+        for index, spec in enumerate(fields):
             variant = chosen.get(spec.name)
             if variant == "not_found":
                 row = (

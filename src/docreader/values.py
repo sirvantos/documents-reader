@@ -26,7 +26,7 @@ from decimal import Decimal
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from docreader import wordforms
+from docreader import numwords, wordforms
 from docreader.fields import Kind
 from docreader.textnorm import compare_form
 
@@ -38,14 +38,21 @@ _KIND_WORD = {
     Kind.DATE: "дате",
     Kind.IDENTIFIER: "номеру",
     Kind.NAME: "наименованию",
+    Kind.PERCENT: "проценту",
 }
 
 
 class ValueNotNormalized(ValueError):
-    """The value cannot be brought to its kind; the reason names the kind."""
+    """The value cannot be brought to its kind; the reason names the kind.
 
-    def __init__(self, kind: Kind) -> None:
-        super().__init__(f"значение не приводится к {_KIND_WORD[kind]}")
+    A `choice` value outside its variants lists them instead («значение не из вариантов: …»).
+    """
+
+    def __init__(self, kind: Kind, choices: tuple[str, ...] = ()) -> None:
+        if kind is Kind.CHOICE:
+            super().__init__("значение не из вариантов: " + ", ".join(choices))
+        else:
+            super().__init__(f"значение не приводится к {_KIND_WORD[kind]}")
         self.kind = kind
 
 
@@ -322,28 +329,148 @@ def _find_name(normalized: str, quote: str) -> tuple[int, int] | None:
     return None
 
 
+# --- percents and currencies (feature 16, research R-4, R-5) -------------------------------
+
+# Phrases saying that the contract has no VAT (research R-5). The one list: the quote of
+# `vat_rate = 0` is checked with it, and the fallback amount check of feature 06 uses it
+# when `vat_rate` was not extracted (checks.py).
+NO_VAT = re.compile(
+    r"не\s+облага\w*"
+    r"|освобожд\w*\s+от\s+(?:уплаты\s+)?НДС"
+    r"|не\s+является\s+плательщик\w*\s+НДС"
+    r"|упрощ\w*\s+систем\w*\s+налогообложени\w*",
+    re.IGNORECASE,
+)
+# A rate written with figures: «20%», «20 %», «(20%)», «20 (двадцать) процентов».
+_PERCENT_IN_TEXT = re.compile(
+    r"(?<![\d.,])(?P<num>\d{1,3}(?:[.,]\d+)?) ?(?:\([^()]{0,80}\) ?)?(?:%|процент\w*)",
+    re.IGNORECASE,
+)
+# A VAT rate stated in a text: «НДС 20%», «НДС (20%)», «НДС по ставке 20 %». The one pattern
+# for the rate in the quotes of the amounts (checks.py) and for a second rate in a contract.
+VAT_RATE_IN_TEXT = re.compile(
+    r"НДС(?:\W{0,3}|\s+по\s+ставке\s+)(?P<num>\d{1,2}(?:[.,]\d+)?)\s*%", re.IGNORECASE
+)
+_PERCENT_WORD = re.compile(r"процент\w*", re.IGNORECASE)
+_SPELLED_PERCENT = re.compile(r"(?P<words>[^\W\d_]+(?: [^\W\d_]+)*) ?процент\w*", re.IGNORECASE)
+_RU_WORD = re.compile(r"[а-яё]+", re.IGNORECASE)
+_MAX_NUMBER_WORDS = 5
+_LETTER = r"[^\W\d_]"
+# The marks of a currency in a quote, by the variant of `currency` (research R-4); refilled
+# by the analyst's measurement. A word mark must not stand inside another word.
+CURRENCY_MARKS: dict[str, re.Pattern[str]] = {
+    "RUB": re.compile(rf"(?<!{_LETTER})(?:руб\w*|rub(?!{_LETTER}))|₽", re.IGNORECASE),
+    "иное": re.compile(
+        rf"(?<!{_LETTER})(?:доллар\w*|евро(?!{_LETTER})|юан\w*|фунт\w* стерлинг\w*"
+        rf"|(?:usd|eur|cny|gbp|chf|jpy)(?!{_LETTER}))|[$€¥£]",
+        re.IGNORECASE,
+    ),
+}
+
+
+def _percent_text(number: str) -> str:
+    return format(Decimal(number.replace(",", ".")).normalize(), "f")
+
+
+def _normalize_percent_kind(value: str) -> str:
+    """«20%», «(20%)», «20 (двадцать) процентов», «двадцать процентов», «НДС не облагается»."""
+    text = " ".join(unicodedata.normalize("NFC", value).split())
+    if not re.search(r"\d", text):
+        if NO_VAT.search(text):
+            return "0"
+        spelled = _SPELLED_PERCENT.fullmatch(text)
+        number = numwords.words_to_int(spelled["words"]) if spelled else None
+        if number is None:
+            raise ValueNotNormalized(Kind.PERCENT)
+        return str(number)
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    text = re.sub(r" ?процент\w*$", "", text, flags=re.IGNORECASE)
+    try:
+        return _normalize_percent(text)
+    except ValueError:
+        raise ValueNotNormalized(Kind.PERCENT) from None
+
+
+def _spelled_before(folded: str, end: int) -> tuple[int, int] | None:
+    """The number spelled in the words right before `end`: (start, number), or None."""
+    words = list(_RU_WORD.finditer(folded, max(0, end - 200), end))
+    found = None
+    for i in range(len(words) - 1, max(-1, len(words) - 1 - _MAX_NUMBER_WORDS), -1):
+        following = words[i + 1].start() if i + 1 < len(words) else end
+        if folded[words[i].end() : following].strip():
+            break  # not one word after another
+        number = numwords.words_to_int(" ".join(w.group() for w in words[i:]))
+        if number is None:
+            break
+        found = (words[i].start(), number)
+    return found
+
+
+def _find_percent(normalized: str, quote: str) -> tuple[int, int] | None:
+    folded, offsets = _folded(quote)
+    for match in _PERCENT_IN_TEXT.finditer(folded):
+        if _percent_text(match["num"]) == normalized:
+            return _span(offsets, match.start(), match.end())
+    for match in _PERCENT_WORD.finditer(folded):
+        spelled = _spelled_before(folded, match.start())
+        if spelled is not None and str(spelled[1]) == normalized:
+            return _span(offsets, spelled[0], match.end())
+    if normalized == "0":
+        exempt = NO_VAT.search(folded)
+        if exempt is not None:
+            return _span(offsets, exempt.start(), exempt.end())
+    return None
+
+
+def vat_rates_in(text: str) -> list[str]:
+    """Every VAT rate stated in `text` with figures (`VAT_RATE_IN_TEXT`), normalized, in order."""
+    return [_percent_text(m["num"]) for m in VAT_RATE_IN_TEXT.finditer(text)]
+
+
+def _find_choice(normalized: str, quote: str) -> tuple[int, int] | None:
+    pattern = CURRENCY_MARKS.get(normalized)
+    if pattern is None:
+        return None
+    folded, offsets = _folded(quote)
+    match = pattern.search(folded)
+    return None if match is None else _span(offsets, match.start(), match.end())
+
+
 # --- the two entry points ------------------------------------------------------------------
 
 
-def normalize(kind: Kind, value: str) -> str:
-    """The normalized value of `kind`, or ValueNotNormalized."""
+def normalize(kind: Kind, value: str, choices: tuple[str, ...] = ()) -> str:
+    """The normalized value of `kind`, or ValueNotNormalized; `choices` of a `choice` field."""
     if kind is Kind.AMOUNT:
         return _normalize_amount(value)
     if kind is Kind.DATE:
         return _normalize_date(value)
     if kind is Kind.IDENTIFIER:
         return _normalize_identifier(value)
+    if kind is Kind.PERCENT:
+        return _normalize_percent_kind(value)
+    if kind is Kind.CHOICE:
+        return _normalize_choice(choices, value)
     return _normalize_name(value)
 
 
 def find_in_quote(kind: Kind, normalized: str, quote: str) -> tuple[int, int] | None:
-    """`[start, end)` in `quote` of the value whose normalized form is `normalized`."""
+    """`[start, end)` in `quote` of the value whose normalized form is `normalized`.
+
+    A percent: its figures with «%» or «процент…», its spelling before «процент…», and for
+    `0` a phrase of `NO_VAT`; a currency: a mark of `CURRENCY_MARKS` for its variant.
+    """
     if kind is Kind.AMOUNT:
         return next((span for value, span in _amounts_in(quote) if value == normalized), None)
     if kind is Kind.DATE:
         return next((span for value, span in _dates_in(quote) if value == normalized), None)
     if kind is Kind.IDENTIFIER:
         return _find_identifier(normalized, quote)
+    if kind is Kind.PERCENT:
+        return _find_percent(normalized, quote)
+    if kind is Kind.CHOICE:
+        return _find_choice(normalized, quote)
     return _find_name(normalized, quote)
 
 
@@ -394,27 +521,23 @@ def _choice_key(text: str) -> str:
     return text.strip().casefold().replace("ё", "е")
 
 
-def _normalize_choice(field: CatalogField, value: str) -> str:
+def _normalize_choice(choices: tuple[str, ...], value: str) -> str:
     wanted = _choice_key(value)
-    for variant in field.choices:
+    for variant in choices:
         if _choice_key(variant) == wanted:
             return variant
-    raise ValueError("значение не из вариантов: " + ", ".join(field.choices))
+    raise ValueNotNormalized(Kind.CHOICE, choices)
 
 
 def normalize_field(field: CatalogField, value: str) -> str:
     """The normalized value of a catalog field of any kind; ValueError when it does not fit."""
     kind = field.kind.value
     if kind in {k.value for k in Kind}:
-        return normalize(Kind(kind), value)
+        return normalize(Kind(kind), value, field.choices)
     if kind == "requisite":
         return _normalize_requisite(field, value)
-    if kind == "percent":
-        return _normalize_percent(value)
     if kind == "number":
         return _normalize_number(value)
-    if kind == "choice":
-        return _normalize_choice(field, value)
     return value.strip()  # free_text, list, records: assessed by hand
 
 

@@ -56,9 +56,10 @@ def test_violated_rules_give_needs_review_with_all_reasons() -> None:
     got = evaluate(doc(amount_with_vat=wrong))
     status = got["amount_with_vat"].status
     assert status.status is NEEDS_REVIEW
-    assert set(status.reasons) == {"amount_words:words_differ", "vat_consistent:vat_mismatch"}
+    mismatch = "vat_consistent:vat_mismatch;rate_source:quote"  # feature 16: rate source
+    assert set(status.reasons) == {"amount_words:words_differ", mismatch}
     # the other amount fails the VAT rule too (both fields of a pair rule)
-    assert got["amount_without_vat"].status.reasons == ("vat_consistent:vat_mismatch",)
+    assert got["amount_without_vat"].status.reasons == (mismatch,)
 
 
 def test_rejected_is_rejected_and_its_rules_are_not_applied() -> None:

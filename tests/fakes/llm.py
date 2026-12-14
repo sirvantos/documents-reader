@@ -70,6 +70,36 @@ def _models_body(model_id: str) -> dict[str, Any]:
     return {"object": "list", "data": [{"id": model_id, "object": "model", "owned_by": "local"}]}
 
 
+# The answer of the group «НДС и валюта» (feature 16) when a test scripts none: nothing found.
+VAT_NOT_FOUND = json.dumps(
+    {
+        name: {"found": False, "value": None, "quote": None, "clause": None}
+        for name in ("vat_rate", "vat_amount", "currency")
+    },
+    ensure_ascii=False,
+)
+
+Answer = str | Exception | httpx2.Response
+
+
+def is_vat_request(body: dict[str, Any]) -> bool:
+    """A request of the group «НДС и валюта» (feature 16): its system message holds the
+    group's prompt (Instructor may append the answer schema to it)."""
+    from docreader import extraction_vat_prompt
+
+    messages = body.get("messages") or []
+    content = messages[0].get("content") if messages else None
+    return isinstance(content, str) and extraction_vat_prompt.SYSTEM_PROMPT in content
+
+
+def _reply(answer: Answer) -> httpx2.Response:
+    if isinstance(answer, httpx2.Response):
+        return answer
+    if isinstance(answer, Exception):
+        raise answer
+    return httpx2.Response(200, json=completion_body(answer))
+
+
 class ScriptedModel:
     """Answers written in the test, in order.
 
@@ -77,25 +107,42 @@ class ScriptedModel:
     (`httpx2.ConnectError(...)`, `httpx2.ReadTimeout(...)`) — raised instead of answering;
     an `httpx2.Response` — returned as is (for example an HTTP 400 of the server).
     `models_error` makes `GET /models` raise it (model server down before the run).
+
+    Requests of the group «НДС и валюта» (feature 16) take their answers from `vat`, in
+    order, and are kept in `vat_requests`; once `vat` is used up (or not given) the group
+    gets `VAT_NOT_FOUND`, so a test of the prototype fields scripts only their answers.
+    `strict_vat` makes a missing group answer an HTTP 500 instead.
     """
 
     def __init__(
         self,
-        *answers: str | Exception | httpx2.Response,
+        *answers: Answer,
+        vat: tuple[Answer, ...] | list[Answer] = (),
+        strict_vat: bool = False,
         models_error: Exception | None = None,
     ) -> None:
         self._answers = list(answers)
+        self._vat = list(vat)
+        self._strict_vat = strict_vat
         self._models_error = models_error
         self.requests: list[dict[str, Any]] = []
+        self.vat_requests: list[dict[str, Any]] = []
         self.urls: list[str] = []
         self.transport = httpx2.MockTransport(self._handle)
 
-    def add(self, *answers: str | Exception | httpx2.Response) -> None:
+    def add(self, *answers: Answer) -> None:
         self._answers.extend(answers)
+
+    def add_vat(self, *answers: Answer) -> None:
+        self._vat.extend(answers)
 
     @property
     def remaining(self) -> int:
         return len(self._answers)
+
+    @property
+    def remaining_vat(self) -> int:
+        return len(self._vat)
 
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
         self.urls.append(str(request.url))
@@ -104,17 +151,20 @@ class ScriptedModel:
                 raise self._models_error
             return httpx2.Response(200, json=_models_body(FAKE_MODEL_ID))
         if request.method == "POST" and request.url.path.endswith("/chat/completions"):
-            self.requests.append(json.loads(request.content))
+            body = json.loads(request.content)
+            if is_vat_request(body):
+                self.vat_requests.append(body)
+                if self._vat:
+                    return _reply(self._vat.pop(0))
+                if self._strict_vat:
+                    return httpx2.Response(500, json={"error": "ScriptedModel: no group answers"})
+                return _reply(VAT_NOT_FOUND)
+            self.requests.append(body)
             if not self._answers:
                 # a 500, not an exception: openai would turn an exception into a connection
                 # error and hide that the test gave too few answers
                 return httpx2.Response(500, json={"error": "ScriptedModel: no answers left"})
-            answer = self._answers.pop(0)
-            if isinstance(answer, httpx2.Response):
-                return answer
-            if isinstance(answer, Exception):
-                raise answer
-            return httpx2.Response(200, json=completion_body(answer))
+            return _reply(self._answers.pop(0))
         return httpx2.Response(404, json={"error": f"unexpected {request.method} {request.url}"})
 
 
@@ -176,12 +226,19 @@ class RecordedModel:
                 exchange["response"]
             )
         self.unknown_requests: list[str] = []
+        self.vat_requests = 0
         self.transport = httpx2.MockTransport(self._handle)
 
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
         if request.method == "GET" and request.url.path.endswith("/models"):
             return httpx2.Response(200, json=_models_body(self.recording.get("served_model", "")))
-        digest = request_sha256(json.loads(request.content))
+        body = json.loads(request.content)
+        if is_vat_request(body):
+            # the group «НДС и валюта» (feature 16) has no recordings yet (analyst's task
+            # T033): its request gets «nothing found», never a recorded answer of feature 05
+            self.vat_requests += 1
+            return _reply(VAT_NOT_FOUND)
+        digest = request_sha256(body)
         answers = self._by_request.get(digest)
         if not answers:
             self.unknown_requests.append(digest)

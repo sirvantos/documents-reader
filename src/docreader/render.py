@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from docreader import numwords, pipeline
 from docreader import table_query as tq
 from docreader.answer_check import AnswerOutcome, ClaimStatus
-from docreader.checks import CHECKS_VERSION, CellState, FieldStatus
+from docreader.checks import CHECKS_VERSION, CellState, FieldStatus, reason_text
 from docreader.fields import Result
 from docreader.fields import spec as field_spec
 from docreader.pdfpages import KIND_LABELS
@@ -937,7 +937,7 @@ def render_extract_text(result: ExtractRun) -> str:
     )
     details = (
         f"запуск {result.run_id}, модель {result.model}, "
-        f"подсказка {result.prompt_version}"
+        f"подсказка {result.prompt_version}, подсказка НДС {result.vat_prompt_version}"
     )
     return _run_text(result, _extract_document_line, total, details)
 
@@ -1069,7 +1069,7 @@ def field_status_line(status: FieldStatusView) -> str:
     """`статус: …` line of a field (feature 12d); reasons joined with «; »."""
     line = f"статус: {status_word(status.status)}"
     if status.reasons:
-        line += " — " + "; ".join(status.reasons)
+        line += " — " + "; ".join(reason_text(r) for r in status.reasons)
     return line
 
 

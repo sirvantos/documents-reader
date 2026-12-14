@@ -99,10 +99,19 @@ def check_model_environment(
 
 
 class RecordingTransport(httpx2.BaseTransport):
-    """Forwards requests to `inner` and keeps every chat answer with its request fingerprint."""
+    """Forwards requests to `inner` and keeps every chat answer with its request fingerprint.
 
-    def __init__(self, inner: httpx2.BaseTransport) -> None:
+    `keep(body)` False leaves a chat exchange out of the recording (it is still forwarded):
+    the extraction recordings keep only the prototype request (feature 16, FR-005).
+    """
+
+    def __init__(
+        self,
+        inner: httpx2.BaseTransport,
+        keep: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> None:
         self._inner = inner
+        self._keep = keep
         self.exchanges: list[dict[str, Any]] = []
         self.served_model = ""
 
@@ -115,7 +124,7 @@ class RecordingTransport(httpx2.BaseTransport):
         response.read()
         if response.status_code == 200:
             body = json.loads(response.content)
-            if is_chat:
+            if is_chat and (self._keep is None or self._keep(json.loads(request.content))):
                 self.exchanges.append(
                     {
                         "request_sha256": request_sha256(json.loads(request.content)),
@@ -123,7 +132,7 @@ class RecordingTransport(httpx2.BaseTransport):
                         "response": body,
                     }
                 )
-            elif body.get("data"):
+            elif is_models and body.get("data"):
                 self.served_model = str(body["data"][0].get("id", ""))
         skip = {"content-encoding", "content-length", "transfer-encoding"}
         headers = [(k, v) for k, v in response.headers.items() if k.lower() not in skip]

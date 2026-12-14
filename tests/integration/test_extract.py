@@ -17,6 +17,7 @@ import httpx2
 import pytest
 
 from docreader import verify
+from docreader.fields import VAT_NAMES
 from tests.fakes.llm import ScriptedModel
 from tests.integration.extraction_fixtures import (
     BASE_ANSWERS,
@@ -98,12 +99,13 @@ def test_extract_base_gives_the_truth(cli, db, base, use_model) -> None:
     (doc,) = report["documents"]
     assert doc["document_id"] == base
     assert (doc["state"], doc["reason"]) == ("done", None)
-    assert (doc["found"], doc["not_found"], doc["rejected"]) == (6, 0, 0)
-    assert doc["not_found_fields"] == [] and doc["rejected_fields"] == []
+    # feature 16: the counts cover the group «НДС и валюта» too (the fake finds nothing there)
+    assert (doc["found"], doc["not_found"], doc["rejected"]) == (6, 3, 0)
+    assert doc["not_found_fields"] == list(VAT_NAMES) and doc["rejected_fields"] == []
     assert isinstance(doc["seconds"], (int, float))
     assert report["totals"] == {
         "extracted": 1, "needs_review": 0, "failed": 0, "skipped": 0,
-        "fields_found": 6, "fields_not_found": 0, "fields_rejected": 0,
+        "fields_found": 6, "fields_not_found": 3, "fields_rejected": 0,
     }
     assert report["stopped"] is None and report["interrupted"] is False
     assert len(model.requests) == 1
@@ -406,11 +408,16 @@ def test_missing_variant_two_not_found(cli, db, tmp_path, use_model) -> None:
     assert_matches_truth(db, doc, "missing")
     assert stage(db, doc, "extraction")[:2] == ("done", None)
     (d,) = report["documents"]
-    assert (d["found"], d["not_found"], d["rejected"]) == (4, 2, 0)
-    assert d["not_found_fields"] == ["amount_with_vat", "contract_end_date"]
+    assert (d["found"], d["not_found"], d["rejected"]) == (4, 5, 0)
+    assert d["not_found_fields"] == [
+        "vat_rate", "vat_amount", "amount_with_vat", "currency", "contract_end_date"
+    ]
     text = cli("extract", "--all")
     assert text.exit_code == 0
-    assert "найдено 4, не найдено 2 (цена с НДС, дата окончания), отклонено 0" in text.stdout
+    assert (
+        "найдено 4, не найдено 5 (ставка НДС, сумма НДС, цена с НДС, валюта, дата окончания),"
+        " отклонено 0"
+    ) in text.stdout
 
 
 def test_computed_price_with_vat_is_rejected(cli, db, tmp_path, use_model) -> None:

@@ -177,6 +177,8 @@ class CheckSettings:
     """Values of the [checks] section (feature 06, research R-6)."""
 
     vat_rate: float = 20.0  # VAT rate in percent, used by the amount checks
+    # allowed VAT rates in percent; a rate not in the list needs review
+    vat_rates: tuple[float, ...] = (0.0, 10.0, 20.0, 22.0)
     end_date_min: str = "2015-01-01"  # ISO date; earliest accepted contract end date
     end_date_max: str = "2040-12-31"  # ISO date; latest accepted contract end date
 
@@ -594,6 +596,12 @@ _SCHEMA["table"] = {
 _SCHEMA["checks"] = {
     # Keys of [checks] map one-to-one to CheckSettings fields (feature 06, research R-6).
     "vat_rate": _range("vat_rate", float, 0, 100),
+    "vat_rates": (
+        "vat_rates",
+        tuple,
+        lambda v: bool(v) and all(0 <= x <= 100 for x in v),
+        "непустой список чисел от 0 до 100",
+    ),
     "end_date_min": ("end_date_min", str, _is_iso_date, "дата в формате ГГГГ-ММ-ДД"),
     "end_date_max": ("end_date_max", str, _is_iso_date, "дата в формате ГГГГ-ММ-ДД"),
 }
@@ -623,9 +631,18 @@ def _type_matches(kind: type, value: Any) -> bool:
         return isinstance(value, str)
     if kind is dict:
         return isinstance(value, dict)
+    if kind is tuple:  # a TOML array of numbers
+        return isinstance(value, list) and all(_type_matches(float, item) for item in value)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     return kind is float or isinstance(value, int)
+
+
+def _convert(kind: type, value: Any) -> Any:
+    """The value in the type of the setting; a TOML array of numbers becomes a tuple of floats."""
+    if kind is tuple:
+        return tuple(float(item) for item in value)
+    return kind(value)
 
 
 def _read_settings_file(data_dir: Path) -> dict:
@@ -688,7 +705,7 @@ def _read_settings_file(data_dir: Path) -> dict:
             field, kind, valid, allowed = _SCHEMA[table][key]
             if not _type_matches(kind, value):
                 raise bad(f"{table}.{key} = {value!r}: нужно {allowed}")
-            value = kind(value)
+            value = _convert(kind, value)
             if not valid(value):
                 raise bad(f"{table}.{key} = {value!r}: нужно {allowed}")
             target[field] = value

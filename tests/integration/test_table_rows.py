@@ -87,8 +87,8 @@ def test_document_extracted_again_without_check(cli, use_model, db, ids) -> None
     extract_contract(cli, use_model, ids["check-clean"], "check-clean")
     stale = db.execute(
         "SELECT count(*) FROM field_status s JOIN field_value v USING (document_id, field)"
-        " WHERE s.document_id = %s AND s.extraction_run_id <> v.run_id",
-        (ids["check-clean"],),
+        " WHERE s.document_id = %s AND s.extraction_run_id <> v.run_id AND v.field = ANY(%s)",
+        (ids["check-clean"], list(FIELDS)),
     ).fetchone()[0]
     assert stale == 6, "the fixture must leave the checks of the old extraction"
     cells = _by_id(db)[ids["check-clean"]].cells

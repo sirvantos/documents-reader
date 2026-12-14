@@ -69,7 +69,8 @@ def test_show_lists_exactly_the_cases_of_a_number(cli, db, setup) -> None:  # ty
     record = run(cli, "fields")["record"]
     shown = run(cli, "show", record, "--outcome", "missed")
     keys = {c["case_key"] for c in shown["cases"]}
-    assert keys == {f"{d1}/amount_with_vat", f"{d1}/amount_without_vat"}
+    # vat_rate is extracted since feature 16: the fake finds no rate, the gold has one
+    assert keys == {f"{d1}/amount_with_vat", f"{d1}/amount_without_vat", f"{d1}/vat_rate"}
     counts = shown["record"]["metrics"]["overall"]["counts"]
     assert counts["missed"] == len(keys)  # SC-004
     by_field = run(cli, "show", record, "--field", "contract_number")

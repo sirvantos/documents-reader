@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from docreader.fields import VAT_NAMES
+from tests.fakes.llm import ScriptedModel
 from tests.integration.extraction_fixtures import NOT_FOUND, answer, field
 from tests.synthetic import make_pdfs as mk
 
@@ -121,6 +123,20 @@ CHECK_ANSWERS: dict[str, str] = {
     ),
     "check-noamount": _answer("К-29/2026", without=WITHOUT_1M, with_vat=NOT_FOUND),
 }
+
+
+# The group «НДС и валюта» (feature 16) of every check contract: the currency in rubles found,
+# the rate and the VAT amount not found, so the amounts are checked by the fallback rule of
+# feature 06 as before. Every check contract has «рублей 00 копеек» in clause 2.1.
+CHECK_GROUP = json.dumps(
+    {**dict.fromkeys(VAT_NAMES, NOT_FOUND), "currency": field("RUB", "рублей 00 копеек", "2.1")},
+    ensure_ascii=False,
+)
+
+
+def check_model(name: str) -> ScriptedModel:
+    """The fake model of one check contract: its prototype answer and `CHECK_GROUP`."""
+    return ScriptedModel(CHECK_ANSWERS[name], vat=(CHECK_GROUP,))
 
 
 def add_check_contracts(cli, folder: Path) -> dict[str, str]:

@@ -15,8 +15,7 @@ from pathlib import Path
 import pytest
 
 from tests.check_guard import assert_check_output_clean
-from tests.fakes.llm import ScriptedModel
-from tests.integration.check_fixtures import CHECK_ANSWERS, add_check_contracts
+from tests.integration.check_fixtures import add_check_contracts, check_model
 
 FIELDS = ("contract_number", "customer_name_short", "contractor_name_short",
           "amount_without_vat", "amount_with_vat", "contract_end_date")
@@ -30,7 +29,7 @@ TRUE = {("check-words", "amount_without_vat"): "1 100 000,00",
 def setup(cli, db, use_model, data_dir: Path, tmp_path: Path) -> dict[str, str]:  # type: ignore[no-untyped-def]
     ids = add_check_contracts(cli, tmp_path / "in")
     for name, doc in ids.items():
-        use_model(ScriptedModel(CHECK_ANSWERS[name]))
+        use_model(check_model(name))
         assert cli("extract", doc).exit_code == 0
     assert cli("check").exit_code == 0
     lines = ["document_id;" + ";".join(FIELDS)]
@@ -64,7 +63,7 @@ def test_report_numbers(cli, db, setup) -> None:  # type: ignore[no-untyped-def]
     assert m["rules"]["amount_words"] == {"fired": 1, "fired_on_wrong": 1}
     assert m["rules"]["vat_consistent"] == {"fired": 2, "fired_on_wrong": 1}
     assert report["outside"] == {"no_gold": 5, "stale": 0}
-    assert report["checks_version"] == "06.1" and len(report["gold_version"]) == 12
+    assert report["checks_version"] == "16.1" and len(report["gold_version"]) == 12
 
 
 def test_record_and_cases_in_the_results_table(cli, db, data_dir, setup) -> None:  # type: ignore[no-untyped-def]
@@ -73,7 +72,7 @@ def test_record_and_cases_in_the_results_table(cli, db, data_dir, setup) -> None
         "SELECT stage, label, provenance FROM eval_result WHERE id = %s", (report["record"],)
     ).fetchone()
     assert (stage, label) == ("checks", "правила 06.1")
-    assert provenance["checks_version"] == "06.1"
+    assert provenance["checks_version"] == "16.1"
     assert provenance["settings"]["vat_rate"] == 20.0
     assert provenance["extraction_runs"] and provenance["check_runs"]
     outcomes = dict(db.execute(
@@ -109,7 +108,7 @@ def test_decisions_do_not_change_the_report(cli, db, setup) -> None:  # type: ig
 
 
 def test_stale_documents_are_left_out(cli, db, setup, use_model) -> None:  # type: ignore[no-untyped-def]
-    use_model(ScriptedModel(CHECK_ANSWERS["check-clean"]))
+    use_model(check_model("check-clean"))
     assert cli("extract", setup["check-clean"]).exit_code == 0
     report = _report(cli)
     assert report["outside"]["stale"] == 1
@@ -125,7 +124,7 @@ def test_text_output_is_clean(cli, db, setup) -> None:  # type: ignore[no-untype
 
 def test_no_gold_is_a_user_error(cli, use_model, tmp_path) -> None:  # type: ignore[no-untyped-def]
     ids = add_check_contracts(cli, tmp_path / "in")
-    use_model(ScriptedModel(CHECK_ANSWERS["check-clean"]))
+    use_model(check_model("check-clean"))
     assert cli("extract", ids["check-clean"]).exit_code == 0
     assert cli("check").exit_code == 0
     result = cli("check", "report")

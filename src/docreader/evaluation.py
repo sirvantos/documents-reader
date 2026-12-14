@@ -34,7 +34,7 @@ from docreader import (
 )
 from docreader.config import Settings, new_file_path, relative_label
 from docreader.errors import UserError
-from docreader.fields import FIELD_NAMES
+from docreader.fields import EXTRACTED_NAMES, FIELD_NAMES
 from docreader.gold import REVIEW_PATHS, GoldState, current_sha256
 from docreader.ids import format_clause_id
 from docreader.outcomes import (
@@ -496,7 +496,9 @@ def compare_fields(
         )
         values, shown, provenance = collected.values, collected.shown, collected.provenance
         stage = EvalStage.RULES if source == "rules" else EvalStage.FIELDS
-        extracted = {name: name in FIELD_NAMES for name in names}
+        # rules cover the prototype fields only; the extraction covers the whole group
+        covered = FIELD_NAMES if source == "rules" else EXTRACTED_NAMES
+        extracted = {name: name in covered for name in names}
         from_label = None
 
     cases: list[FieldCase] = []

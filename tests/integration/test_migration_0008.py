@@ -100,7 +100,8 @@ def test_case_outcomes_are_feature_02_plus_check_outcomes(db: psycopg.Connection
 
 @pytest.mark.parametrize("table", ["field_check", "field_status", "field_decision"])
 def test_field_is_one_of_the_six(db: psycopg.Connection, table: str) -> None:
-    assert _check_values(db, table, "field") == FIELDS
+    # migration 0011 (feature 16) adds the three fields of the group «НДС и валюта»
+    assert _check_values(db, table, "field") == FIELDS | {"vat_rate", "vat_amount", "currency"}
 
 
 def test_correct_needs_its_value(db: psycopg.Connection) -> None:

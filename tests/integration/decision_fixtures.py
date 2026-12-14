@@ -12,8 +12,7 @@ import psycopg
 import pytest
 
 from docreader.config import Settings, load_settings
-from tests.fakes.llm import ScriptedModel
-from tests.integration.check_fixtures import CHECK_ANSWERS, add_check_contracts
+from tests.integration.check_fixtures import add_check_contracts, check_model
 
 
 @pytest.fixture
@@ -26,7 +25,7 @@ def docs(cli, use_model, tmp_path: Path) -> dict[str, str]:  # type: ignore[no-u
     """Document id of each check contract by name; extracted and checked."""
     ids = add_check_contracts(cli, tmp_path / "in")
     for name, doc in ids.items():
-        use_model(ScriptedModel(CHECK_ANSWERS[name]))
+        use_model(check_model(name))
         assert cli("extract", doc).exit_code == 0
     assert cli("check").exit_code == 0
     return ids
