@@ -13,15 +13,18 @@ from docreader.fields import (
     FIELD_NAMES,
     GROUP_NAMES,
     PAYMENT_FIELDS,
+    TERMS_FIELDS,
     VAT_NAMES,
 )
 
 PAYMENT_NAMES = tuple(f.name for f in PAYMENT_FIELDS)
+TERMS_NAMES = tuple(f.name for f in TERMS_FIELDS)
 
 
 def test_group_names_are_the_vat_group_then_the_payment_group() -> None:
-    assert GROUP_NAMES == VAT_NAMES + PAYMENT_NAMES
-    assert len(GROUP_NAMES) == 7
+    # feature 18 appends the group «Сроки и гарантия» after the two earlier groups
+    assert GROUP_NAMES == VAT_NAMES + PAYMENT_NAMES + TERMS_NAMES
+    assert len(GROUP_NAMES) == 10
     assert FIELD_NAMES + GROUP_NAMES == EXTRACTED_NAMES
 
 
