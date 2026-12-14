@@ -67,7 +67,7 @@ def test_screen_table_has_the_new_fields_with_statuses(db, cli, doc) -> None:
     table = docview.build_fields_table(doc, view, statuses)
     rows = [row for group in table.groups for row in group.rows]
     assert [r.field for r in rows if r.field in VAT_NAMES] == list(VAT_NAMES)
-    assert len(rows) == 13  # thirteen fields since feature 17
+    assert len(rows) == 16  # sixteen fields since feature 18 (rule «Тесты прошлых фич», а)
 
 
 def test_document_list_still_takes_number_and_parties(db, doc) -> None:
