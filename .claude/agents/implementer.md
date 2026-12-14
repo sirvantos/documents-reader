@@ -28,8 +28,10 @@ Working rules:
   skip, mark xfail or delete them, and do not change fixtures or helpers so that they
   test less. If you believe such a test is wrong, stop and report why instead of
   changing it. You may add extra tests of your own.
-- Before reporting, run the relevant tests (`uv run pytest ...`), `uv run ruff check .`
-  and `uv run mypy`; all must pass. Report failures honestly with the output.
+- Before reporting, run the task's tests with the project checks:
+  `scripts/check.sh <the task's test files>` (or `uv run pytest ...`, `uv run ruff check .`
+  and `uv run mypy`); all must pass. Do not run the full suite (`scripts/check.sh` with no
+  arguments): it runs once per feature, at its end. Report failures honestly.
 - Follow «Правила кода» in `docs/tech-context.md`: explicit transactions on an
   autocommit connection, stage names and states from one place, typed results between
   modules, `zip(..., strict=...)`, nothing dropped from text or data without a role,
