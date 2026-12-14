@@ -127,9 +127,9 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
     files or full diffs itself; subagents do that in their own context and return a
     compact report (see `.claude/agents/implementer.md` and `reviewer.md`). It reads
     `tasks.md`, the reports and short excerpts it needs to decide.
-  - Checks in the main session give short output: `scripts/check.sh 2>&1 | tail -n 60`
-    (pytest prints its failure summary last), and only the failing test or error is
-    read further. A full log is read by the subagent that fixes it.
+  - Checks in the main session give short output: `scripts/check.sh <test files> 2>&1 |
+    tail -n 60` (pytest prints its failure summary last), and only the failing test or
+    error is read further. A full log is read by the subagent that fixes it.
   - Review before `[X]` (feature 15, since 2026-12-09): before marking a task `[X]` the
     main session gives the task's diff (tests and code together, or the group of tasks
     handed over together) to `ecc:python-reviewer`; plus `ecc:database-reviewer` when the
@@ -192,8 +192,15 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
 - A failure found on real data is fixed test-first on synthetic data: first a
   generator case in `tests/synthetic/` that reproduces the pattern in abstract form
   (no real text, names or numbers) and a test that fails on it, then the fix.
-- `scripts/check.sh` runs the tests, ruff, mypy and codecheck; it must pass before a task is
-  marked `[X]`.
+- `scripts/check.sh` runs the tests, ruff, mypy and codecheck; extra arguments go to pytest.
+  - Before a task is marked `[X]`: `scripts/check.sh <the task's test files>` — the task's
+    tests plus ruff, mypy and codecheck over the whole project — must pass.
+  - The full `scripts/check.sh` (all ~5300 tests, about 10 minutes) runs once per feature,
+    at its end: the last task («`scripts/check.sh` зелёный»), which the constitution's
+    «Порядок работы» requires before the feature is done (analyst's decision of 2026-12-14,
+    a full run after every task or batch made implement too slow). On the DevSpecAI server
+    the pipeline runs it after implement, with its own fix rounds; the implement session
+    there does not run the full suite.
 
 ## Project rules
 
