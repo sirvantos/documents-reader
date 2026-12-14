@@ -38,21 +38,36 @@ def doc(cli, use_model, tmp_path: Path) -> str:
 
 
 def _add_payment(db: psycopg.Connection, doc: str, **rows: tuple[str, str | None]) -> None:
-    """Write the four payment rows of `doc` in the run of its prototype rows."""
+    """Write (replace) the four payment rows of `doc` in the run of its prototype rows.
+
+    A found row borrows the quote and place of the found `contract_number` row: the table
+    requires them for every found value (principle III); the range rules do not read them.
+    """
     chosen = {**IN_RANGE, **rows}
-    run_id, sha = db.execute(
-        "SELECT run_id, source_text_sha256 FROM field_value WHERE document_id = %s"
-        " AND field = 'contract_number'", (doc,)
+    run_id, sha, quote, start, end, clause, page, pages = db.execute(
+        "SELECT run_id, source_text_sha256, quote, quote_start, quote_end, clause_key,"
+        " page, pages FROM field_value WHERE document_id = %s"
+        " AND field = 'contract_number' AND result = 'found'", (doc,)
     ).fetchone()
     with db.transaction():
+        # replaces the rows `extract` wrote for the group (scripted «не найдено»)
+        db.execute(
+            "DELETE FROM field_value WHERE document_id = %s AND field = ANY(%s)",
+            (doc, list(PAYMENT_NAMES)),
+        )
         for name in PAYMENT_NAMES:
             result, value = chosen[name]
             reason = "тестовое отклонение" if result == "rejected" else None
+            place = (
+                (quote, start, end, clause, page, pages)
+                if result == "found" else (None,) * 6
+            )
             db.execute(
                 "INSERT INTO field_value (document_id, field, result, value_text,"
-                " value_normalized, reason, source_text_sha256, run_id)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                (doc, name, result, value, value, reason, sha, run_id),
+                " value_normalized, quote, quote_start, quote_end, clause_key, page, pages,"
+                " reason, source_text_sha256, run_id)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (doc, name, result, value, value, *place, reason, sha, run_id),
             )
 
 

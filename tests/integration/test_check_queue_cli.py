@@ -66,7 +66,7 @@ def test_summary_counts_stale_documents_and_leaves_their_statuses_out(
 def test_summary_text_is_clean(cli, db, checked) -> None:  # type: ignore[no-untyped-def]
     result = cli("check", "summary")
     assert result.exit_code == 0, result.stderr
-    assert "Статусы полей (правила 16.1)" in result.stdout
+    assert "Статусы полей (правила 17.1)" in result.stdout
     assert "всего" in result.stdout
     assert_check_output_clean(db, result.stdout + result.stderr)
 

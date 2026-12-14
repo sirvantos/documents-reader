@@ -161,6 +161,6 @@ def test_text_output_is_clean(cli, db, docs) -> None:  # type: ignore[no-untyped
     result = cli("check")
     assert result.exit_code == 0, result.stderr
     assert "Итого: проверено 9" in result.stdout
-    assert "правила 16.1" in result.stdout
+    assert "правила 17.1" in result.stdout
     assert_check_output_clean(db, result.stdout + result.stderr)
     assert_check_output_clean(db, cli("check", "--again", "--json").stdout)
