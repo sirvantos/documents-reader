@@ -43,7 +43,8 @@ def test_contract_without_group_rows_shows_six_fields(db, doc) -> None:
         (doc, list(VAT_NAMES)),
     )
     view = load_fields(db, 1)
-    assert [f.field for f in view.fields] == [n for n in DISPLAY_NAMES if n in FIELD_NAMES]
+    # the group «Оплата» (feature 17) keeps its rows: only the deleted group is left out
+    assert [f.field for f in view.fields] == [n for n in DISPLAY_NAMES if n not in VAT_NAMES]
 
 
 def test_fields_command_prints_nine_rows_with_statuses(cli, doc) -> None:
@@ -66,7 +67,7 @@ def test_screen_table_has_the_new_fields_with_statuses(db, cli, doc) -> None:
     table = docview.build_fields_table(doc, view, statuses)
     rows = [row for group in table.groups for row in group.rows]
     assert [r.field for r in rows if r.field in VAT_NAMES] == list(VAT_NAMES)
-    assert len(rows) == 9
+    assert len(rows) == 13  # thirteen fields since feature 17
 
 
 def test_document_list_still_takes_number_and_parties(db, doc) -> None:

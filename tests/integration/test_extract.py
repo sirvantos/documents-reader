@@ -17,7 +17,7 @@ import httpx2
 import pytest
 
 from docreader import verify
-from docreader.fields import VAT_NAMES
+from docreader.fields import PAYMENT_FIELDS, VAT_NAMES
 from tests.fakes.llm import ScriptedModel
 from tests.integration.extraction_fixtures import (
     BASE_ANSWERS,
@@ -31,6 +31,8 @@ from tests.integration.extraction_fixtures import (
 )
 from tests.integration.test_read import add_files, set_stage, stage
 from tests.synthetic import make_pdfs as mk
+
+PAYMENT_NAMES = tuple(spec.name for spec in PAYMENT_FIELDS)  # feature 17
 
 NOTHING = "Нечего извлекать: поля всех договоров заполнены (заново: docreader extract --all)"
 FORBIDDEN = "На этой машине языковая модель не запускается (DOCREADER_FORBID_MODELS)"
@@ -102,11 +104,12 @@ def test_extract_base_gives_the_truth(cli, db, base, use_model) -> None:
     # feature 16: the counts cover the group «НДС и валюта» too (the fake finds nothing there);
     # feature 17: and the four payment fields
     assert (doc["found"], doc["not_found"], doc["rejected"]) == (6, 7, 0)
-    assert doc["not_found_fields"] == list(VAT_NAMES) and doc["rejected_fields"] == []
+    assert doc["not_found_fields"] == [*VAT_NAMES, *PAYMENT_NAMES]
+    assert doc["rejected_fields"] == []
     assert isinstance(doc["seconds"], (int, float))
     assert report["totals"] == {
         "extracted": 1, "needs_review": 0, "failed": 0, "skipped": 0,
-        "fields_found": 6, "fields_not_found": 3, "fields_rejected": 0,
+        "fields_found": 6, "fields_not_found": 7, "fields_rejected": 0,
     }
     assert report["stopped"] is None and report["interrupted"] is False
     assert len(model.requests) == 1
@@ -411,13 +414,15 @@ def test_missing_variant_two_not_found(cli, db, tmp_path, use_model) -> None:
     (d,) = report["documents"]
     assert (d["found"], d["not_found"], d["rejected"]) == (4, 9, 0)  # feature 17: +4 payment
     assert d["not_found_fields"] == [
-        "vat_rate", "vat_amount", "amount_with_vat", "currency", "contract_end_date"
+        "vat_rate", "vat_amount", "amount_with_vat", "currency", *PAYMENT_NAMES,
+        "contract_end_date",
     ]
     text = cli("extract", "--all")
     assert text.exit_code == 0
     assert (
-        "найдено 4, не найдено 5 (ставка НДС, сумма НДС, цена с НДС, валюта, дата окончания),"
-        " отклонено 0"
+        "найдено 4, не найдено 9 (ставка НДС, сумма НДС, цена с НДС, валюта,"
+        " срок оплаты, дней, вид дней оплаты, доля аванса, гарантийное удержание,"
+        " дата окончания), отклонено 0"
     ) in text.stdout
 
 

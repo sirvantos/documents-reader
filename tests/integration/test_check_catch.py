@@ -57,9 +57,11 @@ def test_every_rule_is_caught_somewhere(db, checked) -> None:  # type: ignore[no
     rules = {r for (r,) in db.execute("SELECT DISTINCT rule FROM field_check").fetchall()}
     # kind_valid cannot be caught end to end: extraction stores only normalized values;
     # the rules of feature 16 are caught in test_check_vat.py (these contracts state no
-    # VAT amount or rate in the group answer, and the currency is rubles)
+    # VAT amount or rate in the group answer, and the currency is rubles); value_in_range
+    # of feature 17 is caught in test_check_payment.py (no payment values are found here)
     assert rules - caught == {
         "kind_valid", "vat_amount_matches", "with_vat_sum", "vat_rate_listed", "currency_rub",
+        "value_in_range",
     }
 
 

@@ -16,7 +16,7 @@ import pytest
 
 from docreader import decisions
 from docreader.config import load_settings
-from docreader.fields import EXTRACTED_NAMES, FIELD_NAMES, VAT_NAMES
+from docreader.fields import FIELD_NAMES, PAYMENT_FIELDS, VAT_NAMES
 from tests.integration.check_fixtures import CONTRACTOR, CUSTOMER, END_2027, WITH_1_2M, WITHOUT_1M
 from tests.integration.extraction_fixtures import NOT_FOUND, answer, field
 from tests.integration.test_extract_vat_group import BASE_VAT, add_vat, extract, vat
@@ -134,7 +134,12 @@ def _stage(db, doc: str) -> str:
 def test_nine_statuses_and_a_clean_contract(cli, db, docs) -> None:
     _check(cli)
     got = _statuses(db, docs["vat-base"])
-    assert {f: s for f, (s, _) in got.items()} == dict.fromkeys(EXTRACTED_NAMES, "accepted")
+    # feature 17: the fake model finds no payment terms, so those four are `not_found`
+    payment = [spec.name for spec in PAYMENT_FIELDS]
+    assert {f: s for f, (s, _) in got.items()} == {
+        **dict.fromkeys(FIELD_NAMES + VAT_NAMES, "accepted"),
+        **dict.fromkeys(payment, "not_found"),
+    }
     assert _checks(db, docs["vat-base"], "vat_amount")["vat_amount_matches"][0] == "passed"
     assert _checks(db, docs["vat-base"], "amount_with_vat")["with_vat_sum"][0] == "passed"
     assert _checks(db, docs["vat-base"], "amount_with_vat")["vat_consistent"] == (
@@ -244,7 +249,8 @@ def test_contract_without_group_rows_keeps_six_statuses(cli, db, docs) -> None:
         (doc, list(VAT_NAMES)),
     )
     _check(cli)
-    assert set(_statuses(db, doc)) == set(FIELD_NAMES)
+    # the rows of the group «Оплата» (feature 17) stay, so their statuses stay too
+    assert set(_statuses(db, doc)) == {*FIELD_NAMES, *(s.name for s in PAYMENT_FIELDS)}
     assert doc not in _checked(_check(cli))  # six statuses for six rows are up to date
 
 

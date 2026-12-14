@@ -95,8 +95,21 @@ def test_at_most_two_requests() -> None:
 
 
 def test_backfill_query_names_the_current_fields() -> None:
-    from docreader.fields import PROTOTYPE_FIELDS, VAT_NAMES
+    # feature 17: one query per group (`_GROUP_DUE`), the names passed as parameters
+    from docreader.fields import PAYMENT_FIELDS, PROTOTYPE_FIELDS, VAT_NAMES
 
-    query = extraction._GROUP_MISSING
-    assert f"v.field = '{PROTOTYPE_FIELDS[0].name}'" in query
-    assert "g.field IN (" + ", ".join(f"'{n}'" for n in VAT_NAMES) + ")" in query
+    asked: list[tuple[str, tuple[object, ...]]] = []
+
+    class Conn:
+        def execute(self, query: str, params: tuple[object, ...]) -> list[tuple[str]]:
+            asked.append((query, params))
+            return []
+
+    assert extraction.backfill_due(Conn()) == {}  # type: ignore[arg-type]
+    assert {query for query, _ in asked} == {extraction._GROUP_DUE}
+    assert "v.field = %s" in extraction._GROUP_DUE
+    assert "g.field = ANY(%s)" in extraction._GROUP_DUE
+    assert {params[1] for _, params in asked} == {PROTOTYPE_FIELDS[0].name}
+    assert [params[4] for _, params in asked] == [
+        list(VAT_NAMES), [spec.name for spec in PAYMENT_FIELDS],
+    ]
