@@ -195,7 +195,7 @@ def check_field(spec: FieldSpec, answer: FieldAnswerLike, index: TextIndex) -> F
     if _blank(answer.quote):
         return rejected(NO_QUOTE)
     try:
-        normalized = normalize(spec.kind, value, spec.choices)
+        normalized = normalize(spec.kind, value, spec.choices, field=spec.name)
     except ValueNotNormalized as exc:
         return rejected(str(exc))
     if spec.name == "contract_number":

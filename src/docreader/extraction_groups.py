@@ -41,6 +41,7 @@ class ExtractionGroup:
     prompt: GroupPrompt
     answer: type[BaseModel]  # the answer schema of `prompt`
     section_title: re.Pattern[str]
+    max_sections: int | None  # sections the first request reads (None = all; feature 18, R-2)
 
 
 VAT = ExtractionGroup(
@@ -52,6 +53,7 @@ VAT = ExtractionGroup(
     answer=VatAnswer,
     # the price section `extraction.price_section` reads (feature 16, research R-2)
     section_title=re.compile(r"(?<![а-яё])(?:цен|стоимост|расч[её]т)", re.IGNORECASE),
+    max_sections=1,
 )
 
 PAYMENT = ExtractionGroup(
@@ -63,6 +65,7 @@ PAYMENT = ExtractionGroup(
     answer=PaymentAnswer,
     # the payment section (feature 17, research R-2); «платёж» with ё too
     section_title=re.compile(r"(?<![а-яё])(?:оплат|плат[её]ж|расч[её]т)", re.IGNORECASE),
+    max_sections=1,
 )
 
 GROUPS: tuple[ExtractionGroup, ...] = (VAT, PAYMENT)
