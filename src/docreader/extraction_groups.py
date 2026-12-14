@@ -14,10 +14,11 @@ from typing import Protocol
 
 from pydantic import BaseModel
 
-from docreader import extraction_payment_prompt, extraction_vat_prompt
+from docreader import extraction_payment_prompt, extraction_terms_prompt, extraction_vat_prompt
 from docreader.extraction_payment_prompt import PaymentAnswer
+from docreader.extraction_terms_prompt import TermsAnswer
 from docreader.extraction_vat_prompt import VatAnswer
-from docreader.fields import PAYMENT_FIELDS, VAT_FIELDS, FieldSpec
+from docreader.fields import PAYMENT_FIELDS, TERMS_FIELDS, VAT_FIELDS, FieldSpec
 
 
 class GroupPrompt(Protocol):
@@ -68,4 +69,17 @@ PAYMENT = ExtractionGroup(
     max_sections=1,
 )
 
-GROUPS: tuple[ExtractionGroup, ...] = (VAT, PAYMENT)
+TERMS = ExtractionGroup(
+    key="terms",
+    title="Сроки и гарантия",
+    prompt_label="сроков и гарантии",
+    fields=TERMS_FIELDS,
+    prompt=extraction_terms_prompt,
+    answer=TermsAnswer,
+    # the work term, the warranty and the performance security sections (feature 18, R-2);
+    # all of them are read, not only the first
+    section_title=re.compile(r"(?<![а-яё])(?:срок|гарант|обеспечени)", re.IGNORECASE),
+    max_sections=None,
+)
+
+GROUPS: tuple[ExtractionGroup, ...] = (VAT, PAYMENT, TERMS)

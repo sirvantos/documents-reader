@@ -242,7 +242,7 @@ def test_repeated_extraction_replaces_the_group_rows(cli, db, tmp_path, use_mode
     count = db.execute(
         "SELECT count(*) FROM field_value WHERE document_id = %s", (doc,)
     ).fetchone()[0]
-    assert count == 13  # feature 17: plus the four payment fields
+    assert count == 16  # feature 17: plus the four payment fields; feature 18: plus three
     assert group_rows(db, doc)["vat_rate"]["run_id"] > first_run
 
 

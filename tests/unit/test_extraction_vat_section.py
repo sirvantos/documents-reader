@@ -96,7 +96,7 @@ def test_at_most_two_requests() -> None:
 
 def test_backfill_query_names_the_current_fields() -> None:
     # feature 17: one query per group (`_GROUP_DUE`), the names passed as parameters
-    from docreader.fields import PAYMENT_FIELDS, PROTOTYPE_FIELDS, VAT_NAMES
+    from docreader.fields import PAYMENT_FIELDS, PROTOTYPE_FIELDS, TERMS_FIELDS, VAT_NAMES
 
     asked: list[tuple[str, tuple[object, ...]]] = []
 
@@ -112,4 +112,5 @@ def test_backfill_query_names_the_current_fields() -> None:
     assert {params[1] for _, params in asked} == {PROTOTYPE_FIELDS[0].name}
     assert [params[4] for _, params in asked] == [
         list(VAT_NAMES), [spec.name for spec in PAYMENT_FIELDS],
+        [spec.name for spec in TERMS_FIELDS],
     ]
