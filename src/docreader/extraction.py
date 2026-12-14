@@ -8,6 +8,10 @@ Feature 16 (specs/022-vat-currency-fields, research R-1, R-2, R-8): the group «
 is a second request with its own prompt (`extraction_vat_prompt`), first over the price
 section, then — when it found none of the three fields — once more over the whole shown
 text. Its rows are written apart from the prototype's; the stage state reflects both.
+
+Feature 17 (specs/023-payment-terms-fields, research R-1): the groups are listed in
+`extraction_groups.GROUPS` («НДС и валюта», «Оплата»); `store_groups` writes the prototype
+and/or whole groups, and the stage state is the worst of its parts (`stage_state`).
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, LiteralString
 
@@ -36,8 +40,6 @@ from docreader.fields import (
     EXTRACTED_FIELDS,
     FIELD_NAMES,
     PROTOTYPE_FIELDS,
-    VAT_FIELDS,
-    VAT_NAMES,
     Result,
     display_order,
 )
@@ -100,10 +102,15 @@ class ExtractRun(StageRun[ExtractedDocument]):
         }
 
 
+# The start of the reason of a document that failed with an exception; its part of the stage
+# state stays `failed` even when only the stage state could be written (`stage_state`).
+_ERROR_PREFIX = "ошибка извлечения: "
+
+
 def _error_reason(exc: Exception) -> str:
     # Only the kind of error: an exception message may quote document text, and the
     # output of `extract` may be sent to the agent (Constitution I).
-    return f"ошибка извлечения: {type(exc).__name__}"
+    return f"{_ERROR_PREFIX}{type(exc).__name__}"
 
 
 def _summary(
@@ -171,9 +178,6 @@ MIN_PRICE_SECTION_CHARS = 50
 MAX_GROUP_REQUESTS = 2  # the price section, then once over the whole shown text
 # the pattern lives in its group; the name stays for the tests of feature 17 (T009)
 _PRICE_TITLE = extraction_groups.VAT.section_title
-# The reason of the group in the stage state starts with this, so that a later run of the
-# group alone replaces its own part and keeps the prototype's (research R-8).
-GROUP_REASON = "НДС и валюта"
 
 
 @dataclass(frozen=True)
@@ -234,72 +238,128 @@ def _too_long(index: verify.TextIndex, cfg: ExtractionSettings) -> str | None:
     return None
 
 
+# Checks a field gets after `verify.check_field`, by field name (feature 16: another VAT
+# rate in the shown text is a contradiction).
+_AFTER_CHECK: dict[str, Callable[[FieldResult, verify.TextIndex], FieldResult]] = {
+    "vat_rate": verify.check_rate_conflict,
+}
+
+
 def _ask_group(
+    group: extraction_groups.ExtractionGroup,
     client: llm.ModelClient,
     cfg: ExtractionSettings,
     index: verify.TextIndex,
     heads: Sequence[SectionHead],
 ) -> tuple[list[FieldResult], float | None]:
-    """The three fields of the group and the time of its requests (at most two)."""
-    section = price_section(heads, index.shown_end)
+    """The fields of `group` (in its order) and the time of its requests, None when none
+    was sent (research R-1, R-2).
+
+    The first request reads the group's section; when there is none, or that request found
+    none of the group's fields, one request over the whole shown text follows (at most
+    `MAX_GROUP_REQUESTS`). Every field goes through `verify.check_field`.
+    """
+    fields = group.fields
+    section = group_section(heads, index.shown_end, group.section_title)
     inputs: list[tuple[int, int]] = [] if section is None else [section]
     too_long = _too_long(index, cfg)
     if too_long is None:
         inputs.append((0, index.shown_end))
     if not inputs:
-        return verify.failed_results(too_long or "", VAT_FIELDS), None
+        return verify.failed_results(too_long or "", fields), None
     seconds = 0.0
     results: list[FieldResult] = []
     for start, end in inputs[:MAX_GROUP_REQUESTS]:
-        messages = extraction_vat_prompt.build_messages(index.text[start:end])
+        messages = group.prompt.build_messages(index.text[start:end])
         started = time.monotonic()
         try:
-            answer = client.extract(messages, extraction_vat_prompt.VatAnswer)
+            answer = client.extract(messages, group.answer)
         except llm.AnswerFormError:
             reason = f"ответ модели не по форме после {cfg.max_retries} повторов"
-            return verify.failed_results(reason, VAT_FIELDS), seconds + time.monotonic() - started
+            return verify.failed_results(reason, fields), seconds + time.monotonic() - started
         except llm.ModelRequestError as exc:
-            failed = verify.failed_results(str(exc), VAT_FIELDS)
+            failed = verify.failed_results(str(exc), fields)
             return failed, seconds + time.monotonic() - started
         except llm.ModelUnavailable as exc:
             raise _GroupStopped(str(exc)) from exc
         seconds += time.monotonic() - started
-        results = [
-            verify.check_field(spec, getattr(answer, spec.name), index) for spec in VAT_FIELDS
-        ]
-        results[0] = verify.check_rate_conflict(results[0], index)
+        results = []
+        for spec in fields:
+            checked = verify.check_field(spec, getattr(answer, spec.name), index)
+            after = _AFTER_CHECK.get(spec.name)
+            results.append(checked if after is None else after(checked, index))
         if any(r.result is not Result.NOT_FOUND for r in results):
             break
     return results, seconds
 
 
+# --- the stage state from its parts (feature 17, research R-1, data-model «Состояние») -------
+
+# The parts of the extraction stage: the prototype, then the groups in the order of `GROUPS`.
+# A part's reason pieces in the stage reason carry its prefix («<title>: »), the prototype's
+# none, so that a later write of some parts replaces only theirs.
+PROTOTYPE_PART = "prototype"
+_PART_FIELDS: dict[str, frozenset[str]] = {
+    PROTOTYPE_PART: frozenset(FIELD_NAMES),
+    **{g.key: frozenset(f.name for f in g.fields) for g in extraction_groups.GROUPS},
+}
+_PART_PREFIX = {g.key: f"{g.title}: " for g in extraction_groups.GROUPS}
 _STATE_RANK = {State.DONE: 0, State.NEEDS_REVIEW: 1, State.FAILED: 2}
 
-
-def _group_part(state: State, reason: str | None) -> tuple[State, str | None]:
-    return state, None if reason is None else f"{GROUP_REASON}: {reason}"
+Part = tuple[State, str | None]
 
 
-def combine_states(
-    base: tuple[State, str | None], group: tuple[State, str | None]
-) -> tuple[State, str | None]:
-    """The worse of two states (`failed` > `needs_review` > `done`), reasons joined by «; »."""
-    state = max(State(base[0]), State(group[0]), key=lambda s: _STATE_RANK[s])
-    parts = [r for r in (base[1], group[1]) if r]
-    return state, "; ".join(parts) or None
+def _reason_pieces(reason: str | None) -> list[str]:
+    return [p for p in (reason or "").split("; ") if p]
 
 
-def _without_group_part(
-    state: str, reason: str | None, prototype_failed: bool
-) -> tuple[State, str | None]:
-    """The prototype's part of a stored stage state: the group's reason parts dropped."""
-    prefix = GROUP_REASON + ":"
-    kept = "; ".join(p for p in (reason or "").split("; ") if p and not p.startswith(prefix))
-    if prototype_failed:
-        return State.FAILED, kept or None
-    if not kept:
-        return State.DONE, None  # the failure or the review was the group's
-    return (State.FAILED if State(state) is State.FAILED else State.NEEDS_REVIEW), kept
+def _part_of_piece(piece: str) -> str:
+    return next((k for k, pre in _PART_PREFIX.items() if piece.startswith(pre)), PROTOTYPE_PART)
+
+
+def stage_state(
+    stored_state: str,
+    stored_reason: str | None,
+    failed_parts: Collection[str],
+    new: Mapping[str, Part],
+) -> Part:
+    """The stage state after writing the parts `new` (by part key, reasons without prefix).
+
+    The parts not in `new` keep their stored reason pieces; a kept part is `failed` when its
+    rows hold a failed result (`failed_parts`) or, in a stored `failed` state, a piece of it
+    is the reason of an exception (`_ERROR_PREFIX`: the last resort writes only the stage
+    state, no failed rows), else `needs_review` when it has a reason.
+    The state is the worst part (`failed` > `needs_review` > `done`), the reasons are joined
+    by «; » in the order of the parts, each piece of a group with its prefix.
+    """
+    unknown = set(new) - set(_PART_FIELDS)
+    if unknown:
+        raise ValueError(f"неизвестная часть состояния: {', '.join(sorted(unknown))}")
+    failed = set(failed_parts)
+    kept: dict[str, list[str]] = {}
+    for piece in _reason_pieces(stored_reason):
+        key = _part_of_piece(piece)
+        kept.setdefault(key, []).append(piece)
+        if State(stored_state) is State.FAILED and piece.removeprefix(
+            _PART_PREFIX.get(key, "")
+        ).startswith(_ERROR_PREFIX):
+            failed.add(key)  # failed with an exception, maybe without failed rows
+    states: list[State] = []
+    pieces: list[str] = []
+    for key in _PART_FIELDS:
+        if key in new:
+            state, reason = new[key]
+            prefix = _PART_PREFIX.get(key, "")
+            own = [prefix + p for p in _reason_pieces(reason)]
+        else:
+            own = kept.get(key, [])
+            state = (
+                State.FAILED if key in failed
+                else State.NEEDS_REVIEW if own else State.DONE
+            )
+        states.append(State(state))
+        pieces.extend(own)
+    return max(states, key=lambda s: _STATE_RANK[s]), "; ".join(pieces) or None
 
 
 def _extract_document(
@@ -315,17 +375,21 @@ def _extract_document(
     """Extract one document; appends to `result` unless the model server stopped.
 
     `prototype` False: only the group request (a document whose prototype rows are kept,
-    research R-8); its stage state is the worse of the stored prototype part and the group's.
+    research R-8); the stored parts of the stage state not written now stay (`stage_state`).
     """
     cfg = settings.extraction
     seconds: float | None = None
-    fields = EXTRACTED_FIELDS if prototype else VAT_FIELDS
+    # the groups in the order of `GROUPS`, after the prototype; the backfill of a document
+    # whose prototype rows are kept asks «НДС и валюта» only (by groups: T018)
+    groups = extraction_groups.GROUPS if prototype else (extraction_groups.VAT,)
+    fields = EXTRACTED_FIELDS if prototype else tuple(f for g in groups for f in g.fields)
     try:
         index = _build_index(conn, doc_id)
         low_quality = _pages(conn, doc_id, ["low_recognition_quality"])
         unread = _pages(conn, doc_id, UNREAD_FLAGS)
         party = verify.PartyResult(found=False)
         results: list[FieldResult] = []
+        prototype_state: Part | None = None
         if prototype:
             too_long = _too_long(index, cfg)
             if too_long is not None:
@@ -353,23 +417,7 @@ def _extract_document(
                         for spec in PROTOTYPE_FIELDS
                     ]
                     party = verify.check_party(answer.other_party, index)
-        try:
-            group, group_seconds = _ask_group(client, cfg, index, _section_heads(conn, doc_id))
-        except _GroupStopped as stop:
-            result.stopped = Stopped(doc_id, stop.reason)
-            return
-        if group_seconds is not None:
-            seconds = (seconds or 0.0) + group_seconds
-        group_state = _group_part(*verify.document_state(
-            group,
-            verify.PartyResult(found=False),
-            low_quality_pages=low_quality,
-            unread_pages=[],  # the prototype's part names them
-            shown_last_page=index.shown_last_page,
-            document_id=doc_id,
-        ))
-        if prototype:
-            base = verify.document_state(
+            prototype_state = verify.document_state(
                 results,
                 party,
                 low_quality_pages=low_quality,
@@ -377,14 +425,29 @@ def _extract_document(
                 shown_last_page=index.shown_last_page,
                 document_id=doc_id,
             )
-            state, reason = combine_states(base, group_state)
-            results = [*results, *group]
-            store_document(conn, doc_id, results, state, reason, run_id, index.text_sha256)
-        else:
-            results = group
-            state, reason = store_group(
-                conn, doc_id, group, group_state, run_id, index.text_sha256
+        heads = _section_heads(conn, doc_id)
+        group_states: dict[str, Part] = {}
+        for each in groups:
+            try:
+                asked, group_seconds = _ask_group(each, client, cfg, index, heads)
+            except _GroupStopped as stop:
+                result.stopped = Stopped(doc_id, stop.reason)
+                return
+            if group_seconds is not None:
+                seconds = (seconds or 0.0) + group_seconds
+            results = [*results, *asked]
+            group_states[each.key] = verify.document_state(
+                asked,
+                verify.PartyResult(found=False),
+                low_quality_pages=low_quality,
+                unread_pages=[],  # the prototype's part names them
+                shown_last_page=index.shown_last_page,
+                document_id=doc_id,
             )
+        state, reason = store_groups(
+            conn, doc_id, results, group_states, run_id, index.text_sha256,
+            prototype_state=prototype_state,
+        )
     except Exception as exc:  # one document's failure must not stop the others
         reason = _error_reason(exc)
         results = verify.failed_results(reason, fields)
@@ -394,15 +457,32 @@ def _extract_document(
             sha = conn.execute(
                 "SELECT text_sha256 FROM document_text WHERE document_id = %s", (doc_id,)
             ).fetchone()
-            if sha is not None:
+            if sha is not None and prototype:
                 store_document(conn, doc_id, results, state, reason, run_id, sha[0])
+            elif sha is not None:  # the backfill: the failure is the groups' part, others stay
+                state, reason = store_groups(
+                    conn, doc_id, results, {g.key: (State.FAILED, reason) for g in groups},
+                    run_id, sha[0],
+                )
         except Exception as store_exc:  # last resort: record only the stage state
             reason = f"{reason}; запись результатов не удалась: {type(store_exc).__name__}"
             results = verify.failed_results(reason, fields)
             sha = None
         if sha is None:  # no stored text, or the write failed: only the stage state
             with conn.transaction():
-                stages.set_state(conn, doc_id, Stage.EXTRACTION, State.FAILED, reason, run_id)
+                if not prototype:  # the backfill: the groups' part, the others stay
+                    stages.lock(conn, doc_id, Stage.EXTRACTION)
+                    stored = conn.execute(
+                        "SELECT state, reason FROM stage_status"
+                        " WHERE document_id = %s AND stage = %s",
+                        (doc_id, Stage.EXTRACTION),
+                    ).fetchone()
+                    stored_state, stored_reason = stored or (State.PENDING, None)
+                    state, reason = stage_state(
+                        stored_state, stored_reason, set(),
+                        {g.key: (State.FAILED, reason) for g in groups},
+                    )
+                stages.set_state(conn, doc_id, Stage.EXTRACTION, state, reason, run_id)
     result.documents.append(_summary(doc_id, _catalog_order(results), state, reason, seconds))
 
 
@@ -497,19 +577,26 @@ _INSERT = (
     " proposed_quote, proposed_clause, source_text_sha256, run_id)"
     " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 )
-_SETS = (frozenset(FIELD_NAMES), frozenset(VAT_NAMES), frozenset(FIELD_NAMES + VAT_NAMES))
+def _parts(results: Sequence[FieldResult]) -> list[str]:
+    """The parts (prototype, groups) whose fields `results` hold whole, one result per field;
+    ValueError for any other set (data-model «Допустимые наборы записи»)."""
+    counts = Counter(r.field for r in results)
+    names = set(counts)
+    parts = [key for key, part in _PART_FIELDS.items() if part <= names]
+    covered = set().union(*(_PART_FIELDS[key] for key in parts))
+    if not results or len(results) != len(counts) or names != covered:
+        raise ValueError(
+            "нужно ровно шесть полей прототипа и/или все поля групп целиком,"
+            " по одному результату на поле"
+        )
+    return parts
 
 
 def _rows(
     doc_id: str, results: Sequence[FieldResult], run_id: int, text_sha256: str
 ) -> tuple[list[str], list[tuple]]:
     """The field names of a complete set and its rows; ValueError before anything is written."""
-    counts = Counter(r.field for r in results)
-    if len(results) != len(counts) or frozenset(counts) not in _SETS:
-        raise ValueError(
-            "нужно ровно шесть полей прототипа, три поля группы или все девять,"
-            " по одному результату на поле"
-        )
+    _parts(results)
     rows = [
         (
             doc_id, r.field, str(r.result), r.value_text, r.value_normalized, r.quote,
@@ -519,7 +606,7 @@ def _rows(
         )
         for r in results
     ]
-    return list(counts), rows
+    return [r.field for r in results], rows
 
 
 def _replace_rows(
@@ -543,10 +630,11 @@ def store_document(
 ) -> None:
     """Replace the rows of these fields of `doc_id` and set its extraction state, all or nothing.
 
-    `results`: exactly one result per field of the prototype (six), of the group (three) or of
-    both (nine), otherwise ValueError before anything is written; only the rows of those
-    fields are replaced. A row the schema refuses (a CHECK of 0005 or 0011) rolls the whole
-    document back: its previous rows and state stay (data-model.md «Состояние этапа»).
+    `results`: the prototype (six) and/or groups, each whole, one result per field (`_parts`),
+    otherwise ValueError before anything is written; only the rows of those fields are
+    replaced and `state`/`reason` are set as given (the failure of a whole document). A row
+    the schema refuses (a CHECK of 0005, 0011 or 0012) rolls the whole document back: its
+    previous rows and state stay (data-model.md «Состояние этапа»).
     """
     names, rows = _rows(doc_id, results, run_id, text_sha256)
     with conn.transaction():
@@ -555,37 +643,49 @@ def store_document(
         stages.set_state(conn, doc_id, Stage.EXTRACTION, state, reason, run_id)
 
 
-def store_group(
+def store_groups(
     conn: psycopg.Connection,
     doc_id: str,
     results: Sequence[FieldResult],
-    group_state: tuple[State, str | None],
+    group_states: Mapping[str, Part],
     run_id: int,
     text_sha256: str,
-) -> tuple[State, str | None]:
-    """Replace the three group rows and set the stage state to the worse of the stored
-    prototype part and the group's (research R-8); returns the state set.
+    *,
+    prototype_state: Part | None = None,
+) -> Part:
+    """Replace the rows of the parts written now and set the stage state from all parts
+    (research R-1, data-model «Состояние стадии», «Допустимые наборы записи»); returns it.
 
-    The prototype rows and their decisions stay; a previous reason part of the group is
-    replaced, the prototype's parts are kept.
+    `results` hold the prototype whole when `prototype_state` is given and each group of
+    `group_states` (by group key, reason without prefix) whole, nothing else; otherwise
+    ValueError before anything is written. In one transaction under the lock of the stage
+    row: the stored reason pieces of the other parts and their failed rows are read, the
+    rows of the written parts replaced, the state set (`stage_state`). Rows and decisions of
+    the parts not written stay.
     """
+    new = dict(group_states)
+    if PROTOTYPE_PART in new:
+        raise ValueError("состояние прототипа передаётся в prototype_state")
+    if prototype_state is not None:
+        new[PROTOTYPE_PART] = prototype_state
+    if set(_parts(results)) != set(new):
+        raise ValueError("поля записи не совпадают с частями состояния")
     names, rows = _rows(doc_id, results, run_id, text_sha256)
-    if set(names) != set(VAT_NAMES):
-        raise ValueError("нужно ровно три поля группы, по одному результату на поле")
     with conn.transaction():
         stages.lock(conn, doc_id, Stage.EXTRACTION)
         stored = conn.execute(
             "SELECT state, reason FROM stage_status WHERE document_id = %s AND stage = %s",
             (doc_id, Stage.EXTRACTION),
         ).fetchone()
-        failed = conn.execute(
-            "SELECT EXISTS (SELECT 1 FROM field_value WHERE document_id = %s"
-            " AND field = ANY(%s) AND result = %s)",
-            (doc_id, list(FIELD_NAMES), Result.FAILED),
-        ).fetchone()
-        state, reason = stored if stored is not None else (State.PENDING, None)
-        base = _without_group_part(state, reason, bool(failed and failed[0]))
-        new_state, new_reason = combine_states(base, group_state)
+        failed_fields = {
+            field for (field,) in conn.execute(
+                "SELECT field FROM field_value WHERE document_id = %s AND result = %s",
+                (doc_id, Result.FAILED),
+            )
+        }
+        failed_parts = {k for k, part in _PART_FIELDS.items() if part & failed_fields}
+        stored_state, stored_reason = stored if stored is not None else (State.PENDING, None)
+        state, reason = stage_state(stored_state, stored_reason, failed_parts, new)
         _replace_rows(conn, doc_id, names, rows)
-        stages.set_state(conn, doc_id, Stage.EXTRACTION, new_state, new_reason, run_id)
-    return new_state, new_reason
+        stages.set_state(conn, doc_id, Stage.EXTRACTION, state, reason, run_id)
+    return state, reason
