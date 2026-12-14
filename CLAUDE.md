@@ -131,7 +131,9 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
     written with a reason in its `tasks.md` line. Tasks that change only documents are
     not reviewed. `ecc:*` skills and agents are never edited; `ecc:astra-review` is
     never used (it sends code outside).
-  - Default: `implementer` on its own model (Sonnet).
+  - Default: `implementer` in two passes (analyst's decision of 2026-12-14, to save on
+    models): first on its own model (Sonnet) for the tests, then with `model: "haiku"`
+    for the code.
   - Mechanical tasks: pass `model: "haiku"`. These are project scaffolding and config,
     CLI argument wiring, output formatting, and synthetic test-file generators.
   - Critical tasks: the main session does these itself on Opus instead of delegating.
@@ -145,13 +147,14 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
     number), how stable clause identifiers are built, and the `needs_review` rules.
 - Tests follow the same split (test-first):
   - Critical tasks: Opus writes both the tests and the code.
-  - Default tasks: Opus writes the tests first, runs them and confirms they fail
-    for the right reason, then hands the task to `implementer` (Sonnet) to make
-    them pass.
+  - Default tasks: `implementer` (Sonnet) writes the tests first, runs them and
+    confirms they fail for the right reason; the main session checks that they test
+    what the task asks, then hands the task to `implementer` with `model: "haiku"` to
+    make them pass.
   - Mechanical tasks: Haiku writes both the tests and the code.
-  - Tests written by the main session are fixed for the implementer: it must not
-    edit, weaken, skip or delete them. If it thinks such a test is wrong, it stops
-    and reports why. It may add extra tests of its own.
+  - Tests written by the main session or in the tests pass are fixed for the code
+    pass: it must not edit, weaken, skip or delete them. If it thinks such a test is
+    wrong, it stops and reports why. It may add extra tests of its own.
 - Diagnosing bugs from runs the analyst pastes in (synthetic data) is analysis, not
   coding: Opus finds the cause and states the rule or fix, and only then delegates
   the code change.
