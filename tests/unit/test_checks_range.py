@@ -63,13 +63,14 @@ def range_of(d: DocFields) -> dict[str, RuleCheck]:
 
 def test_rule_is_registered_over_three_fields() -> None:
     by_code = {r.code: r.fields for r in RULES}
-    assert set(by_code["value_in_range"]) == set(RANGED)
+    assert set(by_code["value_in_range"]) == {*RANGED, "warranty_works_months"}
     assert "vat_rate" not in by_code["value_in_range"]
     assert "payment_day_kind" not in by_code["value_in_range"]
 
 
 def test_values_in_range_pass() -> None:
-    assert range_of(paid()) == dict.fromkeys(RANGED, RuleCheck(PASSED, None))
+    assert range_of(paid()) == {**dict.fromkeys(RANGED, RuleCheck(PASSED, None)),
+                                "warranty_works_months": RuleCheck(NOT_APPLIED, "no_value")}
 
 
 @pytest.mark.parametrize("share", ["0", "100", "12.5", "0.5", "99.99"])
@@ -103,7 +104,9 @@ def test_no_value_is_not_applied(name: str) -> None:
 
 
 def test_contract_without_payment_rows_is_not_applied() -> None:
-    assert range_of(without_payment()) == dict.fromkeys(RANGED, RuleCheck(NOT_APPLIED, "no_value"))
+    assert range_of(without_payment()) == dict.fromkeys(
+        (*RANGED, "warranty_works_months"), RuleCheck(NOT_APPLIED, "no_value")
+    )
 
 
 def test_reason_label_in_russian() -> None:
@@ -145,7 +148,7 @@ def test_no_payment_field_is_required() -> None:
 
 
 def test_rules_version() -> None:
-    assert CHECKS_VERSION == "17.1"
+    assert CHECKS_VERSION == "18.1"
 
 
 # --- statuses ----------------------------------------------------------------------------------
@@ -183,4 +186,6 @@ def test_rejected_keeps_its_status(name: str) -> None:
 def test_statuses_only_for_present_rows() -> None:
     got = evaluate_document(without_payment(), SETTINGS)
     assert not set(PAYMENT_NAMES) & set(got)
-    assert set(evaluate_document(paid(), SETTINGS)) == set(EXTRACTED_NAMES)
+    assert set(evaluate_document(paid(), SETTINGS)) == set(EXTRACTED_NAMES) - {
+        "work_end_date", "warranty_works_months", "performance_security_amount"
+    }

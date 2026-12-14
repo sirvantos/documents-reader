@@ -31,7 +31,7 @@ from docreader.ids import parse_document_id
 from docreader.stages import RunStage, Stage, State
 
 # Changes with any change of a rule or of the status table (research R-2).
-CHECKS_VERSION = "17.1"
+CHECKS_VERSION = "18.1"
 
 
 class RuleOutcome(StrEnum):
@@ -101,7 +101,8 @@ class Rule:
 
 _PASSED = RuleCheck(RuleOutcome.PASSED, None)
 _AMOUNTS = ("amount_without_vat", "amount_with_vat")
-_SUMS = (*_AMOUNTS, "vat_amount")  # the fields of kind amount
+# the fields of kind amount (feature 18: the performance security too, research R-7)
+_SUMS = (*_AMOUNTS, "vat_amount", "performance_security_amount")
 _PARTIES = ("customer_name_short", "contractor_name_short")
 _REQUIRED = tuple(f.name for f in EXTRACTED_FIELDS if f.required)
 _ALL = EXTRACTED_NAMES
@@ -281,13 +282,15 @@ def _currency_rub(doc: DocFields, settings: CheckSettings) -> dict[str, RuleChec
     return {"currency": _PASSED}
 
 
-# The bounds of the payment group values (feature 17, research R-8): (low, high, low inclusive);
-# the high bound is inclusive, None for no high bound.
+# The bounds of the payment group values (feature 17, research R-8) and of the warranty
+# (feature 18, research R-7): (low, high, low inclusive); the high bound is inclusive, None for
+# no high bound.
 _SHARE = (Decimal(0), Decimal(100), True)
 _RANGES: dict[str, tuple[Decimal, Decimal | None, bool]] = {
     "payment_days": (Decimal(0), None, False),
     "advance_share": _SHARE,
     "retention_share": _SHARE,
+    "warranty_works_months": (Decimal(0), None, False),
 }
 
 
@@ -297,7 +300,8 @@ def _in_range(value: Decimal, low: Decimal, high: Decimal | None, low_inclusive:
 
 
 def _value_in_range(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
-    """Shares within 0–100 inclusive, the payment term above zero days (FR-003, R-8)."""
+    """Shares within 0–100 inclusive, the payment term above zero days (FR-003, R-8), the
+    warranty above zero months with no upper bound (feature 18, R-7)."""
     out: dict[str, RuleCheck] = {}
     for name, bounds in _RANGES.items():
         value = _value(doc, name)
@@ -330,6 +334,17 @@ def _end_date_range(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCh
     return {"contract_end_date": _PASSED}
 
 
+def _work_end_before_contract_end(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
+    """The works end no later than the contract (feature 18, R-7): only `work_end_date` gets
+    the outcome; equal dates pass; without either date the rule does not apply."""
+    work_end, contract_end = _value(doc, "work_end_date"), _value(doc, "contract_end_date")
+    if work_end is None or contract_end is None:
+        return {"work_end_date": _no_value()}
+    if date.fromisoformat(work_end) > date.fromisoformat(contract_end):
+        return {"work_end_date": RuleCheck(RuleOutcome.VIOLATED, "work_after_contract_end")}
+    return {"work_end_date": _PASSED}
+
+
 RULES: tuple[Rule, ...] = (
     Rule("required", _REQUIRED, _required),
     Rule("kind_valid", _ALL, _kind_valid),
@@ -343,15 +358,17 @@ RULES: tuple[Rule, ...] = (
     Rule("value_in_range", tuple(_RANGES), _value_in_range),
     Rule("parties_differ", _PARTIES, _parties_differ),
     Rule("end_date_range", ("contract_end_date",), _end_date_range),
+    Rule("work_end_before_contract_end", ("work_end_date",), _work_end_before_contract_end),
 )
 
-# The words of the reasons of features 16 and 17 for the analyst (spec, scenarios 2.7 and 3).
+# The words of the reasons of features 16–18 for the analyst (spec, scenarios 2.7 and 3).
 REASON_LABELS: dict[str, str] = {
     "vat_mismatch_amount": "сумма НДС не равна цене без НДС × ставка",
     "sum_mismatch": "цена с НДС не равна цене без НДС + НДС",
     "rate_not_listed": "ставка не из списка",
     "currency_not_rub": "валюта не соответствует допущению",
     "out_of_range": "вне допустимых пределов",  # feature 17 (research R-8)
+    "work_after_contract_end": "срок работ позже окончания договора",  # feature 18 (R-7)
 }
 
 

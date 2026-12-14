@@ -43,11 +43,12 @@ def test_summary_counts_thirteen_fields(cli, db, doc) -> None:
     report = _summary(cli)
     assert report["documents"] == 1 and report["stale"] == 0
     assert set(report["fields"]) == set(EXTRACTED_NAMES)
-    assert len(report["fields"]) == 13
+    assert len(report["fields"]) == 16
+    terms = ("work_end_date", "warranty_works_months", "performance_security_amount")
     for name in EXTRACTED_NAMES:
-        assert report["fields"][name]["accepted"] == 1, name
+        assert report["fields"][name]["not_found" if name in terms else "accepted"] == 1, name
     assert report["total"]["accepted"] == 13
-    assert sum(report["total"].values()) == 13
+    assert sum(report["total"].values()) == 16
 
 
 def test_summary_counts_payment_review_and_rejection(cli, db, doc) -> None:
