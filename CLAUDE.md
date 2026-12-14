@@ -273,10 +273,10 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   (`vat_rate`, `vat_amount`, `currency`) by a separate request with prompt version 16.1
   (`vat_prompt_version` in its output): the price section first, at most one retry over the whole
   text. Since feature 17 it also extracts the group «Оплата» (`payment_days`, `payment_day_kind`,
-  `advance_share`, `retention_share`) by its own request with prompt version 17.1. Without arguments
+  `advance_share`, `retention_share`) by its own request with prompt version 17.1. Since feature 18 it also extracts the group «Сроки и гарантия» (`work_end_date`, `warranty_works_months`, `performance_security_amount`) by its own request with prompt version 18.1 (`terms_prompt_version` in its output): all the sections the group names, not only the first. Without arguments
   it backfills only the groups missing for contracts extracted before (prototype rows and decisions
   unchanged); `process` counts that backfill as extraction work.
-  `uv run docreader fields ID` — the fields of one contract with values and quotes (thirteen fields;
+  `uv run docreader fields ID` — the fields of one contract with values and quotes (sixteen fields;
   fewer for a contract not yet backfilled). Output of `extract` (ids, states, field names, counts, reasons) may be
   sent to the agent; output of `fields` contains contract text, so on real contracts it is
   never sent; it now also prints each field's status and the analyst's decision (still contract
@@ -364,11 +364,12 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   results-table record of stage `review_time`; its output may be sent. The
   terminal output (numbers, ids, field names, paths) may be sent to the agent; the marks file
   `eval/highlight-….csv` is never sent.
-- `uv run docreader check [ID…] [--all] [--again]` — rule checks and statuses of the thirteen fields
-  (six prototype fields, `vat_rate`, `vat_amount`, `currency` and the four of «Оплата») of extracted
-  contracts (feature 06, feature 16: new rules `vat_amount_matches`, `with_vat_sum`, `vat_rate_listed`,
-  `currency_rub`, rules version 16.1; feature 17: new rule `value_in_range`, rules version 17.1);
-  no model runs. `check summary` (counts of statuses per field, thirteen fields); `check queue` (local queue page in `$DOCREADER_DATA_DIR/checks/queue-…/`,
+- `uv run docreader check [ID…] [--all] [--again]` — rule checks and statuses of the sixteen fields
+  (six prototype fields, `vat_rate`, `vat_amount`, `currency`, the four of «Оплата» and the three of
+  «Сроки и гарантия») of extracted contracts (feature 06, feature 16: new rules `vat_amount_matches`, `with_vat_sum`, `vat_rate_listed`,
+  `currency_rub`, rules version 16.1; feature 17: new rule `value_in_range`, rules version 17.1;
+  feature 18: new rule `work_end_before_contract_end`, rules version 18.1);
+  no model runs. `check summary` (counts of statuses per field, sixteen fields); `check queue` (local queue page in `$DOCREADER_DATA_DIR/checks/queue-…/`,
   the analyst's decisions are downloaded as a file); `check load FILE` (decisions from that
   file); `check undo ID FIELD [--json]` (feature 12e: removes the analyst's decision and recomputes
   the field status; output: ids, field and status only, may be sent to the agent); `check report [--label]` (usefulness of the rules by the feature 02 gold set, a
