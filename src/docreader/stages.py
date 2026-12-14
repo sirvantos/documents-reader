@@ -302,15 +302,16 @@ def select_parsed_documents(
     *,
     stage: Stage,
     also_due: LiteralString | None = None,
+    also_due_ids: Collection[str] | None = None,
 ) -> tuple[list[str], list[SkippedDocument]]:
     """Documents `stage` (after parsing) takes, in order, and the named ones it cannot.
 
     Available: `structure` done or needs_review, clause records exist, all of them made
     from the current text. `seqs` → those documents if available (others skipped with a
     reason); `all_documents` → every available document; neither → the available ones
-    whose `stage` is pending or failed, or whose id `also_due` returns, limited to `only`
-    when given. `also_due` is a constant SQL query returning document ids; it runs
-    without parameters, so it has no placeholders.
+    whose `stage` is pending or failed, or whose id `also_due` returns or `also_due_ids`
+    holds, limited to `only` when given. `also_due` is a constant SQL query returning
+    document ids; it runs without parameters, so it has no placeholders.
     """
     params = {"pending": State.PENDING, "structure": Stage.STRUCTURE}
     rows = [
@@ -359,5 +360,7 @@ def select_parsed_documents(
     }
     if also_due is not None:
         due |= {doc_id for (doc_id,) in conn.execute(also_due)}
+    if also_due_ids is not None:
+        due |= set(also_due_ids)
     # every document has a stage_status row per stage from intake (create_pending)
     return narrow_to([doc_id for doc_id in ready if doc_id in due], only), []

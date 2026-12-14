@@ -378,18 +378,19 @@ def _extract_document(
     doc_id: str,
     result: ExtractRun,
     *,
-    prototype: bool = True,
+    backfill: Sequence[extraction_groups.ExtractionGroup] = (),
 ) -> None:
     """Extract one document; appends to `result` unless the model server stopped.
 
-    `prototype` False: only the group request (a document whose prototype rows are kept,
-    research R-8); the stored parts of the stage state not written now stay (`stage_state`).
+    `backfill` given: only the requests of these groups (a document whose prototype rows
+    and other groups are kept, `backfill_due`); the stored parts of the stage state not
+    written now stay (`stage_state`). Empty: the prototype and every group.
     """
     cfg = settings.extraction
     seconds: float | None = None
-    # the groups in the order of `GROUPS`, after the prototype; the backfill of a document
-    # whose prototype rows are kept asks «НДС и валюта» only (by groups: T018)
-    groups = extraction_groups.GROUPS if prototype else (extraction_groups.VAT,)
+    prototype = not backfill
+    # the groups in the order of `GROUPS`, after the prototype
+    groups = tuple(backfill) or extraction_groups.GROUPS
     fields = EXTRACTED_FIELDS if prototype else tuple(f for g in groups for f in g.fields)
     try:
         index = _build_index(conn, doc_id)
@@ -494,24 +495,35 @@ def _extract_document(
     result.documents.append(_summary(doc_id, _catalog_order(results), state, reason, seconds))
 
 
-# Documents due for the backfill of the group «НДС и валюта» (feature 16, R-8): the
-# prototype rows exist and are not failed, the extraction stage is not waiting for a new
-# extraction (pending: the text changed, both requests run), and the group rows are missing
-# or failed. Constant SQL for `stages.select_parsed_documents(also_due=...)`; the names are
-# those of `PROTOTYPE_FIELDS[0]` and `VAT_NAMES` (tests/unit/test_extraction_vat_section.py).
-_GROUP_MISSING: LiteralString = (
+# Documents waiting for the backfill of one group (research R-1, data-model «Дозаполнение»):
+# the rows of the prototype exist and are not failed (its control field), the extraction
+# stage is not waiting for a new extraction (pending: the text changed, every request
+# runs), and the group has no row that is not failed. Parameters: the control field, the
+# stage, the pending state, the failed result and the group's field names (`group.fields`).
+_GROUP_DUE: LiteralString = (
     "SELECT v.document_id FROM field_value v"
-    " JOIN stage_status s ON s.document_id = v.document_id AND s.stage = 'extraction'"
-    " WHERE v.field = 'contract_number' AND v.result <> 'failed' AND s.state <> 'pending'"
+    " JOIN stage_status s ON s.document_id = v.document_id AND s.stage = %s"
+    " WHERE v.field = %s AND v.result <> %s AND s.state <> %s"
     " AND NOT EXISTS (SELECT 1 FROM field_value g WHERE g.document_id = v.document_id"
-    "  AND g.field IN ('vat_rate', 'vat_amount', 'currency') AND g.result <> 'failed')"
+    "  AND g.field = ANY(%s) AND g.result <> %s)"
 )
 
 
-def backfill_due(conn: psycopg.Connection, only: Collection[str] | None = None) -> set[str]:
-    """Documents that need only the group request, limited to `only` when given."""
-    due = {doc_id for (doc_id,) in conn.execute(_GROUP_MISSING)}
-    return due if only is None else due & set(only)
+def backfill_due(
+    conn: psycopg.Connection, only: Collection[str] | None = None
+) -> dict[str, list[extraction_groups.ExtractionGroup]]:
+    """Documents that need only group requests → their missing groups in the order of
+    `GROUPS` (asked together, the prototype untouched); limited to `only` when given."""
+    due: dict[str, list[extraction_groups.ExtractionGroup]] = {}
+    for group in extraction_groups.GROUPS:
+        params = (
+            Stage.EXTRACTION, PROTOTYPE_FIELDS[0].name, Result.FAILED, State.PENDING,
+            [spec.name for spec in group.fields], Result.FAILED,
+        )
+        for (doc_id,) in conn.execute(_GROUP_DUE, params):
+            if only is None or doc_id in only:
+                due.setdefault(doc_id, []).append(group)
+    return due
 
 
 def extract_documents(
@@ -529,18 +541,18 @@ def extract_documents(
     `seqs` → those documents if available (others skipped with a reason);
     `all_documents` → every available document (both requests); neither → available
     documents whose `extraction` stage is `pending` or `failed` or which are due for the
-    backfill of the group (`backfill_due`: only the group request, the prototype rows and
-    decisions stay), limited to `only` when given (an explicit
+    backfill of groups (`backfill_due`: only the missing groups' requests, the rows and
+    decisions of the prototype and the other groups stay), limited to `only` when given (an explicit
     selection with `only` is a ValueError). Nothing to extract → `run_id` None.
     `on_document(id, number, total)` is called before each document is extracted.
     A stopped model server ends the run with `stopped` set; the caller exits with code 2.
     """
     stages.check_selection(seqs, all_documents, only)
+    # an explicit selection asks every request; the default one backfills missing groups only
+    due = {} if seqs or all_documents else backfill_due(conn)
     chosen, skipped = stages.select_parsed_documents(
-        conn, seqs, all_documents, only, stage=Stage.EXTRACTION, also_due=_GROUP_MISSING
+        conn, seqs, all_documents, only, stage=Stage.EXTRACTION, also_due_ids=set(due)
     )
-    # an explicit selection asks both requests; the default one backfills the group only
-    group_only = set() if seqs or all_documents else backfill_due(conn)
     result = ExtractRun(skipped=skipped)
     if not chosen:
         return result
@@ -568,7 +580,7 @@ def extract_documents(
                 on_document(doc_id, number, len(chosen))
             _extract_document(
                 conn, settings, client, run_id, doc_id, result,
-                prototype=doc_id not in group_only,
+                backfill=due.get(doc_id, ()),
             )
             if result.stopped:
                 break
