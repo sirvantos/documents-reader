@@ -38,6 +38,7 @@ QUOTE_NOT_FOUND = "цитата не найдена"
 VALUE_NOT_CONFIRMED = "значение не подтверждено цитатой"
 PARTIES = "состав сторон не соответствует допущению"
 NO_CURRENCY_MARK = "в цитате нет признака валюты"
+NO_DAY_KIND_MARK = "в цитате нет слова о виде дней"
 RATE_CONFLICT = "противоречие: в тексте другая ставка НДС"
 
 _LABELS = {f.name: f.label for f in EXTRACTED_FIELDS}
@@ -202,9 +203,10 @@ def check_field(spec: FieldSpec, answer: FieldAnswerLike, index: TextIndex) -> F
     if place is None:
         return rejected(QUOTE_NOT_FOUND)
     quote = index.text[place.start : place.end]
-    span = find_in_quote(spec.kind, normalized, quote)
+    span = find_in_quote(spec.kind, normalized, quote, field=spec.name)
     if span is None:
-        return rejected(NO_CURRENCY_MARK if spec.kind is Kind.CHOICE else VALUE_NOT_CONFIRMED)
+        no_mark = NO_DAY_KIND_MARK if spec.name == "payment_day_kind" else NO_CURRENCY_MARK
+        return rejected(no_mark if spec.kind is Kind.CHOICE else VALUE_NOT_CONFIRMED)
     if spec.name.endswith("_name_short"):
         # a full name given for the short one: the abbreviation in brackets after it, when
         # the preamble has one; else the party is named by its full name, which is kept
