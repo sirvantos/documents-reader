@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from docreader.fields import PROTOTYPE_FIELDS, FieldSpec, Kind, Result
+from docreader.fields import EXTRACTED_FIELDS, PROTOTYPE_FIELDS, FieldSpec, Kind, Result
 from docreader.ids import format_clause_id
 from docreader.stages import State
 from docreader.textnorm import locate
@@ -30,14 +30,17 @@ from docreader.values import (
     normalize,
     short_name_after,
     spelled_legal_form,
+    vat_rates_in,
 )
 
 NO_QUOTE = "нет цитаты"
 QUOTE_NOT_FOUND = "цитата не найдена"
 VALUE_NOT_CONFIRMED = "значение не подтверждено цитатой"
 PARTIES = "состав сторон не соответствует допущению"
+NO_CURRENCY_MARK = "в цитате нет признака валюты"
+RATE_CONFLICT = "противоречие: в тексте другая ставка НДС"
 
-_LABELS = {f.name: f.label for f in PROTOTYPE_FIELDS}
+_LABELS = {f.name: f.label for f in EXTRACTED_FIELDS}
 _CLAUSE_HINT = re.compile(r"^(?:п\.|пп\.|пункт|подпункт)\s*", re.IGNORECASE)
 
 
@@ -190,7 +193,7 @@ def check_field(spec: FieldSpec, answer: FieldAnswerLike, index: TextIndex) -> F
     if _blank(answer.quote):
         return rejected(NO_QUOTE)
     try:
-        normalized = normalize(spec.kind, value)
+        normalized = normalize(spec.kind, value, spec.choices)
     except ValueNotNormalized as exc:
         return rejected(str(exc))
     if spec.name == "contract_number":
@@ -201,7 +204,7 @@ def check_field(spec: FieldSpec, answer: FieldAnswerLike, index: TextIndex) -> F
     quote = index.text[place.start : place.end]
     span = find_in_quote(spec.kind, normalized, quote)
     if span is None:
-        return rejected(VALUE_NOT_CONFIRMED)
+        return rejected(NO_CURRENCY_MARK if spec.kind is Kind.CHOICE else VALUE_NOT_CONFIRMED)
     if spec.name.endswith("_name_short"):
         # a full name given for the short one: the abbreviation in brackets after it, when
         # the preamble has one; else the party is named by its full name, which is kept
@@ -226,9 +229,30 @@ def check_field(spec: FieldSpec, answer: FieldAnswerLike, index: TextIndex) -> F
     )
 
 
-def failed_results(reason: str) -> list[FieldResult]:
-    """Six `failed` rows: the answer did not come in form, the text was too long, …"""
-    return [FieldResult(f.name, Result.FAILED, reason=reason) for f in PROTOTYPE_FIELDS]
+def failed_results(
+    reason: str, fields: Sequence[FieldSpec] = PROTOTYPE_FIELDS
+) -> list[FieldResult]:
+    """`failed` rows of `fields` (the prototype by default): the answer did not come in form,
+    the text was too long, …"""
+    return [FieldResult(f.name, Result.FAILED, reason=reason) for f in fields]
+
+
+def check_rate_conflict(result: FieldResult, index: TextIndex) -> FieldResult:
+    """A found VAT rate when the shown text states another one («НДС 10%» in an appendix):
+    the field is rejected as a contradiction (spec «Особые случаи»; feature 16, T015)."""
+    if result.result is not Result.FOUND or result.value_normalized is None:
+        return result
+    rates = set(vat_rates_in(index.text[: index.shown_end]))
+    if not rates - {result.value_normalized}:
+        return result
+    return FieldResult(
+        result.field,
+        Result.REJECTED,
+        reason=RATE_CONFLICT,
+        proposed_value=result.proposed_value,
+        proposed_quote=result.quote,
+        proposed_clause=result.proposed_clause,
+    )
 
 
 def check_party(answer: PartyAnswerLike, index: TextIndex) -> PartyResult:

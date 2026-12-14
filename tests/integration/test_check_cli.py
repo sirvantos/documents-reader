@@ -15,8 +15,7 @@ from pathlib import Path
 import pytest
 
 from tests.check_guard import assert_check_output_clean
-from tests.fakes.llm import ScriptedModel
-from tests.integration.check_fixtures import CHECK_ANSWERS, add_check_contracts
+from tests.integration.check_fixtures import add_check_contracts, check_model
 
 STATUSES = ("accepted", "needs_review", "rejected", "not_found")
 
@@ -26,8 +25,8 @@ EXPECTED: dict[str, set[tuple[str, str, tuple[str, ...]]]] = {
     "check-rate10": set(),
     "check-words": {("amount_without_vat", "needs_review", ("amount_words:words_differ",))},
     "check-vat": {
-        ("amount_without_vat", "needs_review", ("vat_consistent:vat_mismatch",)),
-        ("amount_with_vat", "needs_review", ("vat_consistent:vat_mismatch",)),
+        (field, "needs_review", ("vat_consistent:vat_mismatch;rate_source:setting",))
+        for field in ("amount_without_vat", "amount_with_vat")
     },
     "check-exempt": {("amount_with_vat", "needs_review", ("required:required_missing",))},
     "check-zero": {
@@ -44,7 +43,7 @@ EXPECTED: dict[str, set[tuple[str, str, tuple[str, ...]]]] = {
 
 
 def _extract(cli, use_model, doc: str, name: str) -> None:  # type: ignore[no-untyped-def]
-    use_model(ScriptedModel(CHECK_ANSWERS[name]))
+    use_model(check_model(name))
     result = cli("extract", doc)
     assert result.exit_code == 0, result.stderr
 
@@ -72,14 +71,18 @@ def _check_json(cli, *args: str) -> dict:  # type: ignore[no-untyped-def]
 
 def test_every_field_gets_one_status_and_the_expected_rules(cli, db, docs) -> None:  # type: ignore[no-untyped-def]
     report = _check_json(cli)
-    assert report["checks_version"] == "06.1"
+    assert report["checks_version"] == "16.1"
     assert report["totals"]["checked"] == len(docs) and report["totals"]["skipped"] == 0
-    assert sum(report["totals"]["fields"].values()) == 6 * len(docs)
+    assert sum(report["totals"]["fields"].values()) == 9 * len(docs)
+    # feature 16: the group answer of the fixtures finds the currency only
+    group_not_found = {("vat_rate", "not_found", ()), ("vat_amount", "not_found", ())}
     for name, doc in docs.items():
         statuses = _statuses(db, doc)
-        assert len(statuses) == 6, name  # SC-001
+        assert len(statuses) == 9, name  # SC-001
+        assert statuses["currency"] == ("accepted", ()), name
         not_accepted = {(f, s, r) for f, (s, r) in statuses.items() if s != "accepted"}
-        assert not_accepted == EXPECTED[name], name
+        assert group_not_found <= not_accepted, name
+        assert not_accepted - group_not_found == EXPECTED[name], name
     entry = next(d for d in report["documents"] if d["document_id"] == docs["check-vat"])
     assert entry["state"] == "checked" and entry["counts"]["needs_review"] == 2
     assert entry["violated"] == ["vat_consistent"]
@@ -94,7 +97,7 @@ def test_rule_outcomes_are_stored_for_every_rule(cli, db, docs) -> None:  # type
     by = {(f, r): (o, why) for f, r, o, why in rows}
     assert by[("amount_without_vat", "vat_consistent")] == ("not_applied", "exempt")
     assert by[("contract_number", "required")] == ("passed", None)
-    assert len({r for _, r in by}) == 7
+    assert len({r for _, r in by}) == 11  # 7 of feature 06 and 4 of feature 16
 
 
 def test_second_run_has_nothing_to_do_and_again_gives_the_same(cli, db, docs) -> None:  # type: ignore[no-untyped-def]
@@ -158,6 +161,6 @@ def test_text_output_is_clean(cli, db, docs) -> None:  # type: ignore[no-untyped
     result = cli("check")
     assert result.exit_code == 0, result.stderr
     assert "Итого: проверено 9" in result.stdout
-    assert "правила 06.1" in result.stdout
+    assert "правила 16.1" in result.stdout
     assert_check_output_clean(db, result.stdout + result.stderr)
     assert_check_output_clean(db, cli("check", "--again", "--json").stdout)

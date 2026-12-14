@@ -44,6 +44,7 @@ def _run(
         run_id=run_id,
         model="qwen3.6-27b-4bit",
         prompt_version="05.1",
+        vat_prompt_version="16.1",
         documents=documents or [],
         skipped=skipped or [],
         stopped=stopped,
@@ -130,7 +131,7 @@ def test_totals_line() -> None:
     assert text.splitlines()[-1] == (
         "Итого: извлечено 2, требует просмотра 1, ошибок 1, пропущено 1; "
         "полей найдено 9, не найдено 2, отклонено 1 "
-        "(запуск 61, модель qwen3.6-27b-4bit, подсказка 05.1)"
+        "(запуск 61, модель qwen3.6-27b-4bit, подсказка 05.1, подсказка НДС 16.1)"
     )
 
 
@@ -141,6 +142,36 @@ def test_totals_line_without_run_id_has_no_details() -> None:
         "Итого: извлечено 0, требует просмотра 0, ошибок 0, пропущено 1; "
         "полей найдено 0, не найдено 0, отклонено 0"
     )
+
+
+def test_details_line_names_the_vat_prompt_version() -> None:
+    last = render_extract_text(_run([_doc()])).splitlines()[-1]
+    assert last.endswith("подсказка 05.1, подсказка НДС 16.1)")
+
+
+def test_vat_group_fields_are_named_by_label() -> None:
+    doc = _doc(
+        found=4,
+        not_found=2,
+        not_found_fields=["vat_amount"],
+        rejected=1,
+        rejected_fields=["currency"],
+        state="needs_review",
+        reason="отклонено: валюта — значение не подтверждено цитатой",
+    )
+    line = render_extract_text(_run([doc])).splitlines()[0]
+    assert "не найдено 2 (сумма НДС), отклонено 1 (валюта)" in line
+
+
+def test_extract_run_json_has_vat_prompt_version() -> None:
+    data = _run([_doc()]).to_json()
+    assert data["prompt_version"] == "05.1"
+    assert data["vat_prompt_version"] == "16.1"
+
+
+def test_extract_text_has_no_values_or_quotes() -> None:
+    doc = _doc(found=5, not_found=1, not_found_fields=["vat_rate"])
+    assert "«" not in render_extract_text(_run([doc]))
 
 
 def test_extract_help_lists_options(capsys: pytest.CaptureFixture[str]) -> None:

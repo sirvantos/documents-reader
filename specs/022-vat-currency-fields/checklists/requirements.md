@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,7 +31,5 @@
 
 ## Notes
 
-- One marker remains on purpose: what to record for `vat_rate` / `vat_amount` in a contract without VAT
-  («не найдено», `0` or a separate variant). The analyst's description assigns this question to
-  `/speckit-clarify`; it was not answered here.
+- The marker about a contract without VAT was resolved by `/speckit-clarify` (Q1, answer B); no markers remain.
 - SC-003 depends on the analyst's gold set measured on the Mac (target, not an automated test).

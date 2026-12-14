@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from docreader.errors import UserError
-from docreader.fields import FIELD_NAMES
+from docreader.fields import DISPLAY_NAMES
 from docreader.fieldview import load_fields
 from tests.fakes.llm import ScriptedModel
 from tests.integration.extraction_fixtures import add_variants, answer, text_sha
@@ -19,10 +19,11 @@ def doc(cli, tmp_path, use_model) -> str:
     return a
 
 
-def test_loads_six_fields_in_catalog_order(db, doc) -> None:
+def test_loads_nine_fields_in_catalog_order(db, doc) -> None:
     view = load_fields(db, 1)
     assert view.document_id == doc
-    assert [f.field for f in view.fields] == list(FIELD_NAMES)
+    # feature 16: the group «НДС и валюта» next to the price, in the order of the catalog
+    assert [f.field for f in view.fields] == list(DISPLAY_NAMES)
     assert view.state
     first = view.fields[0]
     assert first.result == "found"

@@ -11,6 +11,7 @@ import json
 
 import pytest
 
+from docreader.fields import DISPLAY_NAMES
 from tests.fakes.llm import ScriptedModel
 from tests.integration.extraction_fixtures import (
     BASE_ANSWERS,
@@ -55,10 +56,7 @@ def test_json_shape(cli, db, extracted) -> None:
     assert report["reason"] == "отклонено: цена без НДС — значение не подтверждено цитатой"
     assert (report["model"], report["prompt_version"]) == ("qwen3.6-27b-4bit", "05.1")
     names = [f["field"] for f in report["fields"]]
-    assert names == [
-        "contract_number", "customer_name_short", "contractor_name_short",
-        "amount_without_vat", "amount_with_vat", "contract_end_date",
-    ]
+    assert names == list(DISPLAY_NAMES)  # nine since feature 16, the group next to the price
     assert all(set(f) == JSON_KEYS for f in report["fields"])
     by = {f["field"]: f for f in report["fields"]}
     number = by["contract_number"]

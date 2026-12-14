@@ -16,14 +16,14 @@ import pytest
 from docreader import checks
 from tests.check_guard import assert_check_output_clean
 from tests.fakes.llm import ScriptedModel
-from tests.integration.check_fixtures import CHECK_ANSWERS, add_check_contracts
+from tests.integration.check_fixtures import CHECK_ANSWERS, add_check_contracts, check_model
 
 
 @pytest.fixture
 def docs(cli, use_model, tmp_path: Path) -> dict[str, str]:  # type: ignore[no-untyped-def]
     ids = add_check_contracts(cli, tmp_path / "in")
     for name, doc in ids.items():
-        use_model(ScriptedModel(CHECK_ANSWERS[name]))
+        use_model(check_model(name))
         assert cli("extract", doc).exit_code == 0
     assert cli("check").exit_code == 0
     return ids
@@ -112,7 +112,7 @@ def test_decision_survives_a_new_extraction_and_marks_a_changed_value(
     _load(cli, _answers(data_dir / "a.json", build,
                         {"key": key, "answer": "typed", "value": "1 200 000,00"}))
     # the same answer again: the system value is the same, the decision holds
-    use_model(ScriptedModel(CHECK_ANSWERS["check-vat"]))
+    use_model(check_model("check-vat"))
     assert cli("extract", docs["check-vat"]).exit_code == 0
     assert cli("check").exit_code == 0
     assert _status(db, docs["check-vat"], "amount_with_vat") == ("accepted", ["human_corrected"])

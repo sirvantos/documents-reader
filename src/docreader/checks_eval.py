@@ -27,6 +27,7 @@ from docreader.evaluation import (
     write_csv,
     write_record,
 )
+from docreader.fields import EXTRACTED_NAMES
 from docreader.gold import GoldState, current_sha256
 from docreader.outcomes import EvalStage
 
@@ -81,7 +82,7 @@ def check_report(conn: psycopg.Connection, settings: Settings, *, label: str) ->
     no_gold = sum(d not in gold_docs for d in (*fresh, *stale))
     stale_count = sum(d in gold_docs for d in stale)
     docs = [d for d in fresh if d in gold_docs]
-    fields = list(catalog.PROTOTYPE)
+    fields = [catalog.field(name) for name in EXTRACTED_NAMES]
     collected = collect_extraction(conn, docs, [f.name for f in fields])
     fired: dict[tuple[str, str], list[str]] = {}
     for doc, field, rule in conn.execute(
@@ -98,12 +99,15 @@ def check_report(conn: psycopg.Connection, settings: Settings, *, label: str) ->
     for doc in docs:
         statuses = _decision_free_statuses(conn, settings, doc)
         for field in fields:
+            status = statuses.get(field.name)
+            if status is None:  # a document checked before the group rows existed
+                continue
             pair = (doc, field.name)
             g = gold.get(pair)
             result = outcomes.field_outcome(
                 field, g, collected.values.get(pair), extracted=True
             )
-            verdict = outcomes.check_outcome(result.outcome, statuses[field.name] in _QUEUE)
+            verdict = outcomes.check_outcome(result.outcome, status in _QUEUE)
             if verdict is None:
                 continue
             rules_fired = tuple(sorted(fired.get(pair, ())))

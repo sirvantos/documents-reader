@@ -15,8 +15,7 @@ from pathlib import Path
 import pytest
 
 from tests.check_guard import assert_check_output_clean
-from tests.fakes.llm import ScriptedModel
-from tests.integration.check_fixtures import CHECK_ANSWERS, add_check_contracts
+from tests.integration.check_fixtures import add_check_contracts, check_model
 
 STATUSES = ("accepted", "needs_review", "rejected", "not_found")
 
@@ -25,7 +24,7 @@ STATUSES = ("accepted", "needs_review", "rejected", "not_found")
 def checked(cli, use_model, tmp_path: Path) -> dict[str, str]:  # type: ignore[no-untyped-def]
     ids = add_check_contracts(cli, tmp_path / "in")
     for name, doc in ids.items():
-        use_model(ScriptedModel(CHECK_ANSWERS[name]))
+        use_model(check_model(name))
         assert cli("extract", doc).exit_code == 0
     assert cli("check").exit_code == 0
     return ids
@@ -43,8 +42,9 @@ def _json(cli, *args: str) -> dict:  # type: ignore[no-untyped-def]
 def test_summary_counts_per_field_and_total(cli, db, checked) -> None:  # type: ignore[no-untyped-def]
     report = _json(cli, "summary")
     assert report["documents"] == 9 and report["stale"] == 0
-    assert sum(report["total"].values()) == 54
+    assert sum(report["total"].values()) == 81  # nine fields since feature 16
     assert report["total"]["needs_review"] == 10  # the EXPECTED table of test_check_cli
+    assert report["fields"]["currency"]["accepted"] == 9
     assert report["fields"]["amount_with_vat"]["needs_review"] == 4
     assert report["fields"]["contract_end_date"] == {
         "accepted": 8, "needs_review": 1, "rejected": 0, "not_found": 0,
@@ -56,17 +56,17 @@ def test_summary_counts_per_field_and_total(cli, db, checked) -> None:  # type: 
 def test_summary_counts_stale_documents_and_leaves_their_statuses_out(
     cli, db, checked, use_model
 ) -> None:  # type: ignore[no-untyped-def]
-    use_model(ScriptedModel(CHECK_ANSWERS["check-words"]))
+    use_model(check_model("check-words"))
     assert cli("extract", checked["check-words"]).exit_code == 0
     report = _json(cli, "summary")
     assert report["stale"] == 1 and report["documents"] == 9
-    assert sum(report["total"].values()) == 48
+    assert sum(report["total"].values()) == 72
 
 
 def test_summary_text_is_clean(cli, db, checked) -> None:  # type: ignore[no-untyped-def]
     result = cli("check", "summary")
     assert result.exit_code == 0, result.stderr
-    assert "Статусы полей (правила 06.1)" in result.stdout
+    assert "Статусы полей (правила 16.1)" in result.stdout
     assert "всего" in result.stdout
     assert_check_output_clean(db, result.stdout + result.stderr)
 
@@ -86,7 +86,7 @@ def test_queue_page_and_cards(cli, db, data_dir, checked) -> None:  # type: igno
     assert folder.parent == data_dir / "checks" and folder.name.startswith("queue-")
     assert report["cards"] == 10 and report["by_status"]["needs_review"] == 10
     cards = json.loads((folder / "cards.json").read_text(encoding="utf-8"))
-    assert cards["format"] == "docreader-check-cards/1" and cards["checks_version"] == "06.1"
+    assert cards["format"] == "docreader-check-cards/1" and cards["checks_version"] == "16.1"
     keys = [c["key"] for c in cards["cards"]]
     assert len(keys) == 10 and len(set(keys)) == 10
     # required fields first, the end date last (research R-9)
@@ -126,7 +126,7 @@ def test_queue_with_no_cards_writes_an_empty_page(cli, data_dir, checked) -> Non
 def test_queue_names_stale_documents_and_leaves_them_out(
     cli, data_dir, checked, use_model
 ) -> None:  # type: ignore[no-untyped-def]
-    use_model(ScriptedModel(CHECK_ANSWERS["check-vat"]))
+    use_model(check_model("check-vat"))
     assert cli("extract", checked["check-vat"]).exit_code == 0
     report = _json(cli, "queue")
     assert report["stale"] == 1 and report["cards"] == 8

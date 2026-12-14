@@ -243,14 +243,17 @@ def build_review(
     images = 0
     for doc_id in doc_ids:
         view = load_fields(conn, parse_document_id(doc_id))
+        # Б5 of feature 05 measures the six prototype fields (the view also holds the group
+        # «НДС и валюта» since feature 16)
+        prototype = [f for f in view.fields if f.field in FIELD_NAMES]
         sha = conn.execute("SELECT sha256 FROM document WHERE id = %s", (doc_id,)).fetchone()[0]
         pdf_path = (originals / f"{sha}.pdf").resolve()
-        values = {f.field: f.value_normalized for f in view.fields if f.result == "found"}
+        values = {f.field: f.value_normalized for f in prototype if f.result == "found"}
         doc_hints = party_hints(values, majority)
         vat = vat_hint(values.get("amount_without_vat"), values.get("amount_with_vat"))
         pdf = open_pdf(pdf_path)
         try:
-            for f in view.fields:
+            for f in prototype:
                 hints = (
                     [h for h in doc_hints if "совпадают" in h or _LABEL[f.field] in h]
                     if f.field in PARTY_FIELDS

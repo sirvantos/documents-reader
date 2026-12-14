@@ -102,6 +102,174 @@ def test_choice_unknown_lists_variants() -> None:
         values.normalize_field(f("contract_type"), "ремонт")
 
 
+# --- the group «НДС и валюта» (feature 16, T009; research R-4, R-5) -----------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("20%", "20"),
+        ("20 %", "20"),
+        ("(20%)", "20"),
+        ("двадцать процентов", "20"),
+        ("Двадцать процентов", "20"),
+        ("20 (двадцать) процентов", "20"),
+        ("20 процентов", "20"),
+        ("5,5%", "5.5"),
+        ("0", "0"),
+        ("0%", "0"),
+        ("десять процентов", "10"),
+        ("двадцать два процента", "22"),
+        ("НДС не облагается", "0"),
+    ],
+)
+def test_percent_kind_normalizes(value: str, expected: str) -> None:
+    assert values.normalize(Kind.PERCENT, value) == expected
+    assert values.normalize_field(f("vat_rate"), value) == expected
+
+
+@pytest.mark.parametrize("value", ["две", "", "двадцать", "ставка процентов", "много %"])
+def test_percent_kind_errors(value: str) -> None:
+    with pytest.raises(values.ValueNotNormalized, match="значение не приводится к проценту"):
+        values.normalize(Kind.PERCENT, value)
+
+
+@pytest.mark.parametrize(
+    ("value", "quote"),
+    [
+        ("20", "НДС 20% — 200 000,00 рублей"),
+        ("20", "НДС 20 % — 200 000,00 рублей"),
+        ("20", "цена с НДС (20%) составляет 1 200 000,00 рублей"),
+        ("20", "НДС по ставке двадцать процентов"),
+        ("20", "НДС по ставке 20 (двадцать) процентов"),
+        ("5.5", "ставка 5,5% годовых"),
+        ("0", "НДС 0%"),
+        ("0", "Работы НДС не облагается на основании ст. 346.11 НК РФ"),
+        ("0", "Подрядчик не облагается НДС"),
+        ("0", "Подрядчик освобождён от НДС"),
+        ("0", "Подрядчик освобожден от уплаты НДС"),
+        ("0", "Подрядчик не является плательщиком НДС"),
+        ("0", "Подрядчик применяет упрощённую систему налогообложения"),
+    ],
+)
+def test_percent_found_in_quote(value: str, quote: str) -> None:
+    span = values.find_in_quote(Kind.PERCENT, value, quote)
+    assert span is not None
+    assert quote[span[0] : span[1]].strip()
+
+
+def test_percent_span_is_the_number_with_its_sign() -> None:
+    quote = "цена с НДС (20%) составляет"
+    span = values.find_in_quote(Kind.PERCENT, "20", quote)
+    assert span is not None and quote[span[0] : span[1]] == "20%"
+
+
+@pytest.mark.parametrize(
+    ("value", "quote"),
+    [
+        ("20", "НДС 10% — 100 000,00 рублей"),
+        ("20", "цена 1 200 000,00 рублей"),  # a number without «%» is not a rate
+        ("2", "НДС 20%"),
+        ("20", "НДС 120%"),
+        ("10", "НДС 20% от 10 рублей"),
+        ("0", "НДС 20%"),  # no exemption phrase, no «0 %»
+        ("20", "НДС не облагается"),
+        ("0", "сумма включает НДС"),
+    ],
+)
+def test_percent_not_in_quote(value: str, quote: str) -> None:
+    assert values.find_in_quote(Kind.PERCENT, value, quote) is None
+
+
+def test_no_vat_phrases_are_one_constant() -> None:
+    assert values.NO_VAT.search("НДС не облагается")
+    assert values.NO_VAT.search("не является плательщиком НДС")
+    assert not values.NO_VAT.search("цена без НДС составляет")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("НДС 20% — 200 000 рублей", ["20"]),
+        ("всего с НДС (20%) 1 200 000 рублей", ["20"]),
+        ("НДС по ставке 10 % и НДС 20%", ["10", "20"]),
+        ("НДС 5,5%", ["5.5"]),
+        ("неустойка 0,1% в день, оплата 30%", []),
+        ("НДС не облагается", []),
+    ],
+)
+def test_vat_rates_in_text(text: str, expected: list[str]) -> None:
+    assert values.vat_rates_in(text) == expected
+
+
+CURRENCY = ("RUB", "иное")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("RUB", "RUB"), ("rub", "RUB"), (" RUB ", "RUB"), ("иное", "иное"), ("Иное", "иное")],
+)
+def test_choice_kind_normalizes(value: str, expected: str) -> None:
+    assert values.normalize(Kind.CHOICE, value, CURRENCY) == expected
+    assert values.normalize_field(f("currency"), value) == expected
+
+
+@pytest.mark.parametrize("value", ["USD", "рубли", "доллары", ""])
+def test_choice_kind_outside_variants(value: str) -> None:
+    with pytest.raises(values.ValueNotNormalized, match="значение не из вариантов"):
+        values.normalize(Kind.CHOICE, value, CURRENCY)
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "1 200 000,00 (один миллион двести тысяч) рублей 00 копеек",
+        "цена 1 200 000 руб.",
+        "цена 1 200 000 ₽",
+        "цена 1 200 000 RUB",
+        "цена 1 200 000 rub",
+        "Цена в Рублях РФ",
+    ],
+)
+def test_rub_found_in_quote(quote: str) -> None:
+    span = values.find_in_quote(Kind.CHOICE, "RUB", quote)
+    assert span is not None and quote[span[0] : span[1]]
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "цена 10 000 долларов США",
+        "цена 10 000 (десять тысяч) евро",
+        "цена 10 000 юаней",
+        "цена 10 000 USD",
+        "цена 10 000 eur",
+        "цена 10 000 CNY",
+        "цена $10 000",
+        "цена 10 000 €",
+        "цена 10 000 ¥",
+    ],
+)
+def test_other_currency_found_in_quote(quote: str) -> None:
+    span = values.find_in_quote(Kind.CHOICE, "иное", quote)
+    assert span is not None and quote[span[0] : span[1]]
+
+
+@pytest.mark.parametrize(
+    ("value", "quote"),
+    [
+        ("RUB", "цена договора составляет 1 200 000,00"),
+        ("иное", "цена договора составляет 1 200 000,00"),
+        ("RUB", "цена 10 000 долларов США"),
+        ("иное", "цена 1 200 000 рублей"),
+        ("иное", "Европейский банк"),  # «евро» only as a word
+        ("RUB", "трубопровод"),  # «руб» inside another word
+    ],
+)
+def test_currency_mark_missing(value: str, quote: str) -> None:
+    assert values.find_in_quote(Kind.CHOICE, value, quote) is None
+
+
 # --- free text, list, records -------------------------------------------------------------
 
 

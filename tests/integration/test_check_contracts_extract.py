@@ -13,8 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fakes.llm import ScriptedModel
-from tests.integration.check_fixtures import CHECK_ANSWERS, add_check_contracts
+from tests.integration.check_fixtures import CHECK_ANSWERS, add_check_contracts, check_model
 from tests.integration.extraction_fixtures import field_rows
 
 FIELDS = (
@@ -34,7 +33,7 @@ def checks(cli, tmp_path: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize("name", sorted(CHECK_ANSWERS))
 def test_answer_is_stored_as_checked(cli, db, checks, use_model, name: str) -> None:
-    model = use_model(ScriptedModel(CHECK_ANSWERS[name]))
+    model = use_model(check_model(name))
     result = cli("extract", checks[name], "--json")
     assert result.exit_code == 0, result.stderr
     report = json.loads(result.stdout)

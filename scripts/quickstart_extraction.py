@@ -132,13 +132,19 @@ class Report:
 def collect(conn: psycopg.Connection) -> Report:
     """Read the database after `extract` and count (no value or quote leaves this function)."""
     report = Report()
-    rows = conn.execute("SELECT field, result FROM field_value").fetchall()
+    # the measurement of feature 05 is over the six prototype fields (the group of feature 16
+    # has its own quickstart)
+    prototype = list(FIELD_NAMES)
+    rows = conn.execute(
+        "SELECT field, result FROM field_value WHERE field = ANY(%s)", (prototype,)
+    ).fetchall()
     report.fields = field_counts((r[0], r[1]) for r in rows)
     report.rejection_kinds = dict(
         Counter(
             reason_kind(r[0])
             for r in conn.execute(
-                "SELECT reason FROM field_value WHERE result = 'rejected'"
+                "SELECT reason FROM field_value WHERE result = 'rejected' AND field = ANY(%s)",
+                (prototype,),
             ).fetchall()
         )
     )
@@ -172,7 +178,9 @@ def collect(conn: psycopg.Connection) -> Report:
         "f.quote_end, f.clause_key, "
         "EXISTS (SELECT 1 FROM clause c WHERE c.document_id = f.document_id "
         "AND c.key = f.clause_key AND c.start <= f.quote_start AND f.quote_start < c.end_) "
-        "FROM field_value f WHERE f.result = 'found' ORDER BY f.document_id, f.field"
+        "FROM field_value f WHERE f.result = 'found' AND f.field = ANY(%s)"
+        " ORDER BY f.document_id, f.field",
+        (prototype,),
     ).fetchall()
     texts: dict[str, tuple[str, int]] = {}
     for doc_id, name, normalized, quote, start, end, _key, clause_ok in found:

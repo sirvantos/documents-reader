@@ -431,7 +431,8 @@ def _candidates(
     todo = (State.PENDING, State.FAILED)
     return {
         Stage.RECOGNITION: recognition.needs_engine(conn, docs),
-        Stage.EXTRACTION: _has_state(conn, Stage.EXTRACTION, docs, todo),
+        Stage.EXTRACTION: _has_state(conn, Stage.EXTRACTION, docs, todo)
+        or bool(extraction.backfill_due(conn, docs)),
         Stage.INDEXING: _has_state(conn, Stage.INDEXING, docs, todo)
         or bool(indexing.select_documents(conn, None, False, only=docs)[0]),
     }

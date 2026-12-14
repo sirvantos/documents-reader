@@ -100,7 +100,7 @@ def test_decisions_written_before_survive(empty_database_url: str) -> None:
         _decision(conn, SHA)
         _decision(conn, SHA, kind="correct", value="12", field="amount_with_vat")
         _record(conn, "highlight")
-        assert dbmod.apply_migrations(conn) == ["0010_screen_decisions"]
+        assert dbmod.apply_migrations(conn)[0] == "0010_screen_decisions"
         rows = conn.execute(
             "SELECT field, kind, answers_sha256 FROM field_decision ORDER BY field"
         ).fetchall()

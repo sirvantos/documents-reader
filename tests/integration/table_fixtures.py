@@ -15,8 +15,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from tests.fakes.llm import ScriptedModel
-from tests.integration.check_fixtures import CHECK_ANSWERS, add_check_contracts
+from tests.integration.check_fixtures import CHECK_ANSWERS, add_check_contracts, check_model
 
 FIELDS = (
     "contract_number",
@@ -78,7 +77,7 @@ assert set(EXPECTED_CELLS) == set(CHECK_ANSWERS)
 
 
 def extract_contract(cli, use_model, doc: str, name: str) -> None:  # type: ignore[no-untyped-def]
-    use_model(ScriptedModel(CHECK_ANSWERS[name]))
+    use_model(check_model(name))
     result = cli("extract", doc)
     assert result.exit_code == 0, result.stderr
 

@@ -26,8 +26,8 @@ def test_expected_cells_match_the_database(cli, use_model, db, tmp_path: Path) -
         rows = db.execute(
             "SELECT v.field, s.status, s.flags, v.result, v.value_normalized, v.clause_key"
             " FROM field_value v JOIN field_status s USING (document_id, field)"
-            " WHERE v.document_id = %s",
-            (doc,),
+            " WHERE v.document_id = %s AND v.field = ANY(%s)",  # the table: prototype only
+            (doc, list(FIELDS)),
         ).fetchall()
         got = {}
         for field, status, flags, result, value, clause in rows:
