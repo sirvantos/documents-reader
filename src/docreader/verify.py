@@ -40,6 +40,7 @@ PARTIES = "состав сторон не соответствует допущ�
 NO_CURRENCY_MARK = "в цитате нет признака валюты"
 NO_DAY_KIND_MARK = "в цитате нет слова о виде дней"
 RATE_CONFLICT = "противоречие: в тексте другая ставка НДС"
+CONFLICT = "противоречие: в тексте несколько разных значений"
 
 _LABELS = {f.name: f.label for f in EXTRACTED_FIELDS}
 _CLAUSE_HINT = re.compile(r"^(?:п\.|пп\.|пункт|подпункт)\s*", re.IGNORECASE)
@@ -247,10 +248,24 @@ def check_rate_conflict(result: FieldResult, index: TextIndex) -> FieldResult:
     rates = set(vat_rates_in(index.text[: index.shown_end]))
     if not rates - {result.value_normalized}:
         return result
+    return _contradiction(result, RATE_CONFLICT)
+
+
+def check_conflict(result: FieldResult, answer_conflict: bool) -> FieldResult:
+    """A found field whose answer the model flagged `conflict` (several different values in
+    the text, parts of an advance among them): rejected as a contradiction, the proposed
+    value and the quote kept for the review; the parts are not summed (feature 17, R-6)."""
+    if not answer_conflict or result.result is not Result.FOUND:
+        return result
+    return _contradiction(result, CONFLICT)
+
+
+def _contradiction(result: FieldResult, reason: str) -> FieldResult:
+    """A found `result` rejected with `reason`, its value and quote kept as proposed."""
     return FieldResult(
         result.field,
         Result.REJECTED,
-        reason=RATE_CONFLICT,
+        reason=reason,
         proposed_value=result.proposed_value,
         proposed_quote=result.quote,
         proposed_clause=result.proposed_clause,

@@ -556,15 +556,23 @@ def _normalize_percent(value: str) -> str:
 # Number words of a count of days, as they stand before the word about days (research R-3):
 # «семи рабочих дней», «тридцати календарных дней». A bare word («семь») does not qualify.
 _DAYS_WORD = r"(?:рабоч|календарн|дн|сут)[^\W\d_]*"
+# One adjective from a closed list (banking, operations, finance, settlement stems) may stand
+# between the count and the word about days, only when that word is «дн…»/«сут…»
+# («5 банковских дней»). Any other word («10 последних дней») does not qualify, and a days
+# word («5 рабочих дней») is never taken as the adjective. The lookahead does not consume it.
+_EXTRA_ADJECTIVE = (
+    r"(?:(?:банковск|операционн|финансов|расчётн|расчетн)[^\W\d_]*(?:ых|их) (?=(?:дн|сут)))?"
+)
 _SPELLED_DAYS = re.compile(
     rf"(?P<words>[^\W\d_]+(?: [^\W\d_]+)*?)\s*(?:\(\s*\d+\s*\)\s*)?{_DAYS_WORD}(?: [^\W\d_]+)*",
     re.IGNORECASE,
 )
 # A count of days in a quote: figures then the word about days; the same after a spelling.
 _DIGITS_THEN_DAYS = re.compile(
-    rf"(?<![\d.,])(?P<num>\d+)(?: ?\([^()]{{1,80}}\))? ?{_DAYS_WORD}", re.IGNORECASE
+    rf"(?<![\d.,])(?P<num>\d+)(?: ?\([^()]{{1,80}}\))? ?{_EXTRA_ADJECTIVE}{_DAYS_WORD}",
+    re.IGNORECASE,
 )
-_DAY_WORD = re.compile(rf"(?<![^\W\d_]){_DAYS_WORD}", re.IGNORECASE)
+_DAY_WORD = re.compile(rf"(?<![^\W\d_]){_EXTRA_ADJECTIVE}{_DAYS_WORD}", re.IGNORECASE)
 _BRACKET_NUMBER_END = re.compile(r"\(\s*\d+\s*\)\s*$")
 
 

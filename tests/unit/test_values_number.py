@@ -97,6 +97,55 @@ def test_number_not_confirmed_without_days_word(value: str, quote: str) -> None:
     assert values.find_in_quote(Kind.NUMBER, value, quote) is None
 
 
+# One adjective in «-ых»/«-их» may stand between the count and the word about days
+# («5 (пяти) банковских дней»).
+
+
+@pytest.mark.parametrize(
+    ("value", "quote"),
+    [
+        ("5", "в течение 5 (пяти) банковских дней"),
+        ("5", "в течение пяти (5) банковских дней"),
+        ("5", "в течение 5 банковских дней"),
+        ("7", "в течение 7 (семи) рабочих дней"),
+        ("7", "в течение семи (7) календарных дней"),
+        ("10", "в течение 10 дней"),
+    ],
+)
+def test_number_found_with_one_extra_adjective(value: str, quote: str) -> None:
+    span = values.find_in_quote(Kind.NUMBER, value, quote)
+    assert span is not None
+    assert quote[span[0] : span[1]].strip()
+
+
+@pytest.mark.parametrize(
+    ("value", "quote"),
+    [
+        ("5", "в течение 5 банковских счетов"),
+        ("5", "в течение 5 очень банковских дней"),
+        ("5", "в течение пяти (5) очень банковских дней"),
+        ("10", "в течение 10 последних дней"),
+        ("5", "в течение 5 следующих дней"),
+        ("3", "в течение 3 первых дней"),
+    ],
+)
+def test_number_not_confirmed_with_wrong_extra_words(value: str, quote: str) -> None:
+    assert values.find_in_quote(Kind.NUMBER, value, quote) is None
+
+
+def test_number_confirmed_with_operational_days() -> None:
+    quote = "в течение 5 операционных дней"
+    span = values.find_in_quote(Kind.NUMBER, "5", quote)
+    assert span is not None
+
+
+def test_number_span_for_plain_working_days_is_count_and_word() -> None:
+    quote = "в течение 5 рабочих дней"
+    span = values.find_in_quote(Kind.NUMBER, "5", quote)
+    assert span is not None
+    assert quote[span[0] : span[1]] == "5 рабочих"
+
+
 # --- (в) CHOICE_MARKS -----------------------------------------------------------------------
 
 

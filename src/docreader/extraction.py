@@ -27,6 +27,7 @@ import psycopg
 
 from docreader import (
     extraction_groups,
+    extraction_payment_prompt,
     extraction_prompt,
     extraction_text,
     extraction_vat_prompt,
@@ -285,7 +286,14 @@ def _ask_group(
         seconds += time.monotonic() - started
         results = []
         for spec in fields:
-            checked = verify.check_field(spec, getattr(answer, spec.name), index)
+            field_answer = getattr(answer, spec.name)
+            checked = verify.check_field(spec, field_answer, index)
+            # the model's own contradiction flag (payment group only, research R-6)
+            flagged = (
+                isinstance(field_answer, extraction_payment_prompt.PaymentFieldAnswer)
+                and field_answer.conflict
+            )
+            checked = verify.check_conflict(checked, flagged)
             after = _AFTER_CHECK.get(spec.name)
             results.append(checked if after is None else after(checked, index))
         if any(r.result is not Result.NOT_FOUND for r in results):
