@@ -165,6 +165,8 @@
 | `retention_conditional` | Удержание действует только при условии: `да`, `нет` | выбор из списка | 2 | `да` |
 | `retention_payout_days` | Срок выплаты удержания | число | 2 | `30` |
 
+Поля `payment_days`, `payment_day_kind`, `advance_share`, `retention_share` реализованы в фиче 17 (`specs/023-payment-terms-fields/`): извлекаются отдельным запросом группы «Оплата» и проверяются правилом `value_in_range` фичи 06 (доли от 0 до 100 включительно, срок оплаты больше нуля). Поля `payment_terms`, `payment_share`, `retention_conditional`, `retention_payout_days` в фиче 17 не извлекаются.
+
 Подсказки:
 
 - В образце две схемы оплаты. Основная: 100% в течение 7 рабочих дней после

@@ -87,7 +87,7 @@ class PaymentAnswer(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    payment_days: PaymentFieldAnswer  # noqa: DR201 — answer schema keeps the form of ExtractionAnswer (FR-005)
+    payment_days: PaymentFieldAnswer  # noqa: DR201 — own prompt module with its own version, a shared one was rejected (research R-1); extraction_vat_prompt stays unchanged (FR-004)
     payment_day_kind: PaymentFieldAnswer
     advance_share: PaymentFieldAnswer
     retention_share: PaymentFieldAnswer
