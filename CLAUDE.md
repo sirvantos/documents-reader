@@ -119,8 +119,17 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
   re-tagged in `tasks.md`.
 - During `/speckit.implement` the main session coordinates and delegates the work.
   It reads `tasks.md`, hands each task (or a small group of tightly related tasks)
-  to the `implementer` subagent, reviews the result, runs the tests, ruff and mypy, then marks the
-  task `[X]`.
+  to the `implementer` subagent, has the result reviewed, runs the tests, ruff and mypy,
+  then marks the task `[X]`.
+  - The main session only coordinates (analyst's decision of 2026-12-14, to keep its
+    context small: every turn re-reads the whole context, so a long implement session
+    costs most on re-reading). It does not write code or tests and does not read whole
+    files or full diffs itself; subagents do that in their own context and return a
+    compact report (see `.claude/agents/implementer.md` and `reviewer.md`). It reads
+    `tasks.md`, the reports and short excerpts it needs to decide.
+  - Checks in the main session give short output: `scripts/check.sh 2>&1 | tail -n 60`
+    (pytest prints its failure summary last), and only the failing test or error is
+    read further. A full log is read by the subagent that fixes it.
   - Review before `[X]` (feature 15, since 2026-12-09): before marking a task `[X]` the
     main session gives the task's diff (tests and code together, or the group of tasks
     handed over together) to `ecc:python-reviewer`; plus `ecc:database-reviewer` when the
@@ -131,12 +140,17 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
     written with a reason in its `tasks.md` line. Tasks that change only documents are
     not reviewed. `ecc:*` skills and agents are never edited; `ecc:astra-review` is
     never used (it sends code outside).
+  - Where the `ecc:*` agents are not installed (the DevSpecAI server), the project's
+    `reviewer` agent does the same review: told which focus applies (python, database,
+    security, by the list above) and given `model: "opus"` for critical tasks. It
+    returns only findings.
   - Default: `implementer` in two passes (analyst's decision of 2026-12-14, to save on
     models): first on its own model (Sonnet) for the tests, then with `model: "haiku"`
     for the code.
   - Mechanical tasks: pass `model: "haiku"`. These are project scaffolding and config,
     CLI argument wiring, output formatting, and synthetic test-file generators.
-  - Critical tasks: the main session does these itself on Opus instead of delegating.
+  - Critical tasks: `implementer` with `model: "opus"` (until 2026-12-14 the main
+    session did these itself).
     These are database schema and migrations, atomic file intake (copy and
     transaction ordering), classification and other decision rules, anything touching
     the privacy guards, and any task whose first delegated attempt failed review.
@@ -146,15 +160,16 @@ Governing documents: `.specify/memory/constitution.md` (highest priority),
     rule that decides where a clause starts (valid continuation of the previous
     number), how stable clause identifiers are built, and the `needs_review` rules.
 - Tests follow the same split (test-first):
-  - Critical tasks: Opus writes both the tests and the code.
+  - Critical tasks: Opus (`implementer` with `model: "opus"`) writes both the tests and
+    the code.
   - Default tasks: `implementer` (Sonnet) writes the tests first, runs them and
-    confirms they fail for the right reason; the main session checks that they test
-    what the task asks, then hands the task to `implementer` with `model: "haiku"` to
-    make them pass.
+    confirms they fail for the right reason; the main session checks from its report
+    (test names, failure reasons) that they test what the task asks, then hands the
+    task to `implementer` with `model: "haiku"` to make them pass.
   - Mechanical tasks: Haiku writes both the tests and the code.
-  - Tests written by the main session or in the tests pass are fixed for the code
-    pass: it must not edit, weaken, skip or delete them. If it thinks such a test is
-    wrong, it stops and reports why. It may add extra tests of its own.
+  - Tests written in the tests pass are fixed for the code pass: it must not edit,
+    weaken, skip or delete them. If it thinks such a test is wrong, it stops and reports
+    why. It may add extra tests of its own.
 - Diagnosing bugs from runs the analyst pastes in (synthetic data) is analysis, not
   coding: Opus finds the cause and states the rule or fix, and only then delegates
   the code change.
