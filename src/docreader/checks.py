@@ -31,7 +31,7 @@ from docreader.ids import parse_document_id
 from docreader.stages import RunStage, Stage, State
 
 # Changes with any change of a rule or of the status table (research R-2).
-CHECKS_VERSION = "16.1"
+CHECKS_VERSION = "17.1"
 
 
 class RuleOutcome(StrEnum):
@@ -281,6 +281,35 @@ def _currency_rub(doc: DocFields, settings: CheckSettings) -> dict[str, RuleChec
     return {"currency": _PASSED}
 
 
+# The bounds of the payment group values (feature 17, research R-8): (low, high, low inclusive);
+# the high bound is inclusive, None for no high bound.
+_SHARE = (Decimal(0), Decimal(100), True)
+_RANGES: dict[str, tuple[Decimal, Decimal | None, bool]] = {
+    "payment_days": (Decimal(0), None, False),
+    "advance_share": _SHARE,
+    "retention_share": _SHARE,
+}
+
+
+def _in_range(value: Decimal, low: Decimal, high: Decimal | None, low_inclusive: bool) -> bool:
+    above = value >= low if low_inclusive else value > low
+    return above and (high is None or value <= high)
+
+
+def _value_in_range(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
+    """Shares within 0–100 inclusive, the payment term above zero days (FR-003, R-8)."""
+    out: dict[str, RuleCheck] = {}
+    for name, bounds in _RANGES.items():
+        value = _value(doc, name)
+        if value is None:
+            out[name] = _no_value()
+        elif not _in_range(Decimal(value), *bounds):
+            out[name] = RuleCheck(RuleOutcome.VIOLATED, "out_of_range")
+        else:
+            out[name] = _PASSED
+    return out
+
+
 def _parties_differ(doc: DocFields, settings: CheckSettings) -> dict[str, RuleCheck]:
     a, b = (_value(doc, name) for name in _PARTIES)
     if a is None or b is None:
@@ -311,16 +340,18 @@ RULES: tuple[Rule, ...] = (
     Rule("with_vat_sum", ("amount_with_vat",), _with_vat_sum),
     Rule("vat_rate_listed", ("vat_rate",), _vat_rate_listed),
     Rule("currency_rub", ("currency",), _currency_rub),
+    Rule("value_in_range", tuple(_RANGES), _value_in_range),
     Rule("parties_differ", _PARTIES, _parties_differ),
     Rule("end_date_range", ("contract_end_date",), _end_date_range),
 )
 
-# The words of the reasons of feature 16 for the analyst (spec, scenarios 2.7 and 3).
+# The words of the reasons of features 16 and 17 for the analyst (spec, scenarios 2.7 and 3).
 REASON_LABELS: dict[str, str] = {
     "vat_mismatch_amount": "сумма НДС не равна цене без НДС × ставка",
     "sum_mismatch": "цена с НДС не равна цене без НДС + НДС",
     "rate_not_listed": "ставка не из списка",
     "currency_not_rub": "валюта не соответствует допущению",
+    "out_of_range": "вне допустимых пределов",  # feature 17 (research R-8)
 }
 
 

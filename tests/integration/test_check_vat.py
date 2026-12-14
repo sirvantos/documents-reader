@@ -226,7 +226,7 @@ def test_statuses_of_the_old_rules_version_are_recomputed(cli, db, docs) -> None
     assert _checked(_check(cli)) == [doc]
     assert {v for (v,) in db.execute(
         "SELECT DISTINCT checks_version FROM field_status WHERE document_id = %s", (doc,)
-    )} == {"16.1"}
+    )} == {"17.1"}
 
 
 def test_new_group_rows_make_the_statuses_stale(cli, db, use_model, docs) -> None:
@@ -325,7 +325,7 @@ def test_report_without_the_new_fields_in_the_gold(cli, db, docs, data_dir) -> N
     _check(cli)
     _load_gold(cli, data_dir, {docs["vat-base"]: {"contract_number": "№ В-01/2026"}})
     report = _report(cli)
-    assert report["checks_version"] == "16.1"
+    assert report["checks_version"] == "17.1"
 
 
 def test_report_counts_the_new_fields_in_the_gold(cli, db, docs, data_dir) -> None:

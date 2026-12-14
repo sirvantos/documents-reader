@@ -86,7 +86,7 @@ def test_queue_page_and_cards(cli, db, data_dir, checked) -> None:  # type: igno
     assert folder.parent == data_dir / "checks" and folder.name.startswith("queue-")
     assert report["cards"] == 10 and report["by_status"]["needs_review"] == 10
     cards = json.loads((folder / "cards.json").read_text(encoding="utf-8"))
-    assert cards["format"] == "docreader-check-cards/1" and cards["checks_version"] == "16.1"
+    assert cards["format"] == "docreader-check-cards/1" and cards["checks_version"] == "17.1"
     keys = [c["key"] for c in cards["cards"]]
     assert len(keys) == 10 and len(set(keys)) == 10
     # required fields first, the end date last (research R-9)

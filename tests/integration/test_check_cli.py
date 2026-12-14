@@ -71,7 +71,7 @@ def _check_json(cli, *args: str) -> dict:  # type: ignore[no-untyped-def]
 
 def test_every_field_gets_one_status_and_the_expected_rules(cli, db, docs) -> None:  # type: ignore[no-untyped-def]
     report = _check_json(cli)
-    assert report["checks_version"] == "16.1"
+    assert report["checks_version"] == "17.1"
     assert report["totals"]["checked"] == len(docs) and report["totals"]["skipped"] == 0
     assert sum(report["totals"]["fields"].values()) == 9 * len(docs)
     # feature 16: the group answer of the fixtures finds the currency only
