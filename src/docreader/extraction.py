@@ -183,12 +183,14 @@ class SectionHead:
     title: str | None
 
 
-def price_section(heads: Sequence[SectionHead], shown_end: int) -> tuple[int, int] | None:
-    """`[start, end)` of the first section about the price, cut at the shown part; None
-    when there is none or it is shorter than `MIN_PRICE_SECTION_CHARS` (research R-2)."""
+def group_section(
+    heads: Sequence[SectionHead], shown_end: int, pattern: re.Pattern[str]
+) -> tuple[int, int] | None:
+    """`[start, end)` of the first section whose title matches `pattern`, cut at the shown part;
+    None when there is none or it is shorter than `MIN_PRICE_SECTION_CHARS` (research R-2)."""
     bounds = sorted((h for h in heads if h.kind in ("section", "tail")), key=lambda h: h.start)
     for i, head in enumerate(bounds):
-        if head.kind != "section" or not head.title or not _PRICE_TITLE.search(head.title):
+        if head.kind != "section" or not head.title or not pattern.search(head.title):
             continue
         end = bounds[i + 1].start if i + 1 < len(bounds) else shown_end
         end = min(end, shown_end)
@@ -196,6 +198,11 @@ def price_section(heads: Sequence[SectionHead], shown_end: int) -> tuple[int, in
             return None
         return head.start, end
     return None
+
+
+def price_section(heads: Sequence[SectionHead], shown_end: int) -> tuple[int, int] | None:
+    """`group_section` for the price section («НДС и валюта» group)."""
+    return group_section(heads, shown_end, _PRICE_TITLE)
 
 
 def _section_heads(conn: psycopg.Connection, doc_id: str) -> list[SectionHead]:
