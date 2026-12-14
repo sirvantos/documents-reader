@@ -24,3 +24,6 @@ tests/synthetic/out/
 
 # Real contracts under the constitution 4.0.0 exception: never committed
 tests/samples/
+
+# DevSpecAI pipeline temp files (analyze report, test logs)
+.devspec-*
