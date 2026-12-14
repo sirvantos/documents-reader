@@ -108,7 +108,8 @@ def test_rows_written_before_survive(empty_database_url: str) -> None:
         run_id = _run(conn)
         for table in TABLES:
             _insert(conn, table, "amount_with_vat", run_id)
-        assert dbmod.apply_migrations(conn) == ["0011_vat_currency_fields"]
+        # later migrations (0012, feature 17) are applied after it
+        assert dbmod.apply_migrations(conn)[0] == "0011_vat_currency_fields"
         for table in TABLES:
             query = sql.SQL("SELECT field FROM {}").format(sql.Identifier(table))
             rows = conn.execute(query).fetchall()

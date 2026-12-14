@@ -42,7 +42,7 @@ def _json(cli, *args: str) -> dict:  # type: ignore[no-untyped-def]
 def test_summary_counts_per_field_and_total(cli, db, checked) -> None:  # type: ignore[no-untyped-def]
     report = _json(cli, "summary")
     assert report["documents"] == 9 and report["stale"] == 0
-    assert sum(report["total"].values()) == 81  # nine fields since feature 16
+    assert sum(report["total"].values()) == 117  # thirteen fields since feature 17
     assert report["total"]["needs_review"] == 10  # the EXPECTED table of test_check_cli
     assert report["fields"]["currency"]["accepted"] == 9
     assert report["fields"]["amount_with_vat"]["needs_review"] == 4
@@ -60,13 +60,13 @@ def test_summary_counts_stale_documents_and_leaves_their_statuses_out(
     assert cli("extract", checked["check-words"]).exit_code == 0
     report = _json(cli, "summary")
     assert report["stale"] == 1 and report["documents"] == 9
-    assert sum(report["total"].values()) == 72
+    assert sum(report["total"].values()) == 104  # eight documents, thirteen fields
 
 
 def test_summary_text_is_clean(cli, db, checked) -> None:  # type: ignore[no-untyped-def]
     result = cli("check", "summary")
     assert result.exit_code == 0, result.stderr
-    assert "Статусы полей (правила 16.1)" in result.stdout
+    assert "Статусы полей (правила 17.1)" in result.stdout
     assert "всего" in result.stdout
     assert_check_output_clean(db, result.stdout + result.stderr)
 
@@ -86,7 +86,7 @@ def test_queue_page_and_cards(cli, db, data_dir, checked) -> None:  # type: igno
     assert folder.parent == data_dir / "checks" and folder.name.startswith("queue-")
     assert report["cards"] == 10 and report["by_status"]["needs_review"] == 10
     cards = json.loads((folder / "cards.json").read_text(encoding="utf-8"))
-    assert cards["format"] == "docreader-check-cards/1" and cards["checks_version"] == "16.1"
+    assert cards["format"] == "docreader-check-cards/1" and cards["checks_version"] == "17.1"
     keys = [c["key"] for c in cards["cards"]]
     assert len(keys) == 10 and len(set(keys)) == 10
     # required fields first, the end date last (research R-9)

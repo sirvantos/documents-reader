@@ -18,6 +18,9 @@ from docreader.fields import (
     EXTRACTED_FIELDS,
     EXTRACTED_NAMES,
     FIELD_NAMES,
+    GROUP_FIELDS,
+    GROUP_NAMES,
+    PAYMENT_FIELDS,
     PROTOTYPE_FIELDS,
     VAT_FIELDS,
     Kind,
@@ -32,6 +35,7 @@ PROTOTYPE_NAMES = [
     "amount_without_vat", "amount_with_vat", "contract_end_date",
 ]
 VAT_NAMES = ["vat_rate", "vat_amount", "currency"]
+PAYMENT_NAMES = ["payment_days", "payment_day_kind", "advance_share", "retention_share"]
 
 
 def _check_values(migration: str, column: str, table: str | None = None) -> list[str]:
@@ -90,7 +94,7 @@ def test_spec_raises_key_error_for_an_unknown_name():
 
 def test_kind_values():
     assert [k.value for k in Kind] == [
-        "identifier", "name", "amount", "date", "percent", "choice",
+        "identifier", "name", "amount", "date", "percent", "choice", "number",
     ]
 
 
@@ -124,9 +128,10 @@ def test_currency_choices():
     assert spec("vat_rate").choices == ()
 
 
-def test_extracted_fields_are_the_prototype_then_the_group():
-    assert EXTRACTED_FIELDS == PROTOTYPE_FIELDS + VAT_FIELDS
-    assert list(EXTRACTED_NAMES) == PROTOTYPE_NAMES + VAT_NAMES
+def test_extracted_fields_are_the_prototype_then_the_groups():
+    assert EXTRACTED_FIELDS == PROTOTYPE_FIELDS + VAT_FIELDS + PAYMENT_FIELDS
+    assert len(EXTRACTED_FIELDS) == 13
+    assert list(EXTRACTED_NAMES) == PROTOTYPE_NAMES + VAT_NAMES + PAYMENT_NAMES
 
 
 def test_spec_finds_the_group_fields():
@@ -135,7 +140,7 @@ def test_spec_finds_the_group_fields():
 
 
 def test_required_fields():
-    # the five required prototype fields of feature 06 and, of the group, only currency
+    # the five required prototype fields of feature 06 and, of the groups, only currency
     assert [f.name for f in EXTRACTED_FIELDS if f.required] == [
         "contract_number", "customer_name_short", "contractor_name_short",
         "amount_without_vat", "amount_with_vat", "currency",
@@ -146,6 +151,7 @@ def test_display_order_follows_the_catalog():
     assert list(DISPLAY_NAMES) == [
         "contract_number", "customer_name_short", "contractor_name_short",
         "amount_without_vat", "vat_rate", "vat_amount", "amount_with_vat", "currency",
+        "payment_days", "payment_day_kind", "advance_share", "retention_share",
         "contract_end_date",
     ]
     order = [f.name for f in catalog.CATALOG]
@@ -162,8 +168,70 @@ def test_display_order_follows_the_catalog():
         ("0011_vat_currency_fields.sql", "field_decision"),
     ],
 )
-def test_extracted_names_equal_the_0011_checks(migration: str, table: str):
-    assert _check_values(migration, "field", f"ALTER TABLE {table} ") == list(EXTRACTED_NAMES)
+def test_0011_checks_hold_the_prototype_and_the_vat_group(migration: str, table: str):
+    # migration 0011 (feature 16) holds the nine names of its time; 0012 adds the payment group
+    assert _check_values(migration, "field", f"ALTER TABLE {table} ") == (
+        PROTOTYPE_NAMES + VAT_NAMES
+    )
+
+
+# --- the group «Оплата» (feature 17) ---------------------------------------------------------
+
+
+def test_payment_fields_names_labels_and_kinds():
+    assert [(f.name, f.label, f.kind) for f in PAYMENT_FIELDS] == [
+        ("payment_days", "срок оплаты, дней", Kind.NUMBER),
+        ("payment_day_kind", "вид дней оплаты", Kind.CHOICE),
+        ("advance_share", "доля аванса", Kind.PERCENT),
+        ("retention_share", "гарантийное удержание", Kind.PERCENT),
+    ]
+
+
+def test_payment_fields_match_the_catalog():
+    for f in PAYMENT_FIELDS:
+        entry = catalog.field(f.name)
+        assert (f.label, f.kind.value, f.choices) == (entry.label, entry.kind.value, entry.choices)
+
+
+def test_payment_fields_are_optional():
+    assert [f.required for f in PAYMENT_FIELDS] == [False, False, False, False]
+
+
+def test_payment_day_kind_choices():
+    assert spec("payment_day_kind").choices == ("рабочих", "календарных")
+    assert spec("payment_days").choices == ()
+
+
+def test_number_kind():
+    assert Kind.NUMBER == "number"
+    assert Kind.NUMBER.value == catalog.CatalogKind.NUMBER.value
+
+
+def test_spec_finds_the_payment_fields():
+    assert spec("payment_days").kind is Kind.NUMBER
+    assert spec("payment_day_kind").kind is Kind.CHOICE
+    assert spec("advance_share").label == "доля аванса"
+    assert spec("retention_share").kind is Kind.PERCENT
+
+
+def test_field_names_stay_the_prototype():
+    assert list(FIELD_NAMES) == PROTOTYPE_NAMES
+    assert not set(FIELD_NAMES) & set(PAYMENT_NAMES)
+
+
+def test_group_names_are_the_vat_and_payment_fields():
+    assert GROUP_FIELDS == VAT_FIELDS + PAYMENT_FIELDS
+    assert list(GROUP_NAMES) == VAT_NAMES + PAYMENT_NAMES
+    assert not set(GROUP_NAMES) & set(FIELD_NAMES)
+    assert set(GROUP_NAMES) | set(FIELD_NAMES) == set(EXTRACTED_NAMES)
+
+
+@pytest.mark.parametrize("table", ["field_value", "field_check", "field_status", "field_decision"])
+def test_0012_checks_hold_the_extracted_names(table: str):
+    # migration 0012 (feature 17): the thirteen names, in the order of EXTRACTED_NAMES
+    assert _check_values(
+        "0012_payment_terms_fields.sql", "field", f"ADD CONSTRAINT {table}_field_check "
+    ) == list(EXTRACTED_NAMES)
 
 
 def test_0008_checks_hold_the_prototype():

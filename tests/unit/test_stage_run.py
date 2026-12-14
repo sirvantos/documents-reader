@@ -46,8 +46,8 @@ def test_extract_run_json_unchanged() -> None:
     )
     got = run.to_json()
     assert _keys(got) == [
-        "run_id", "model", "prompt_version", "vat_prompt_version", "documents", "skipped",
-        "totals",
+        "run_id", "model", "prompt_version", "vat_prompt_version", "payment_prompt_version",
+        "documents", "skipped", "totals",
         "interrupted", "stopped",
     ]
     assert got["totals"] == {

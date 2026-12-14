@@ -4,10 +4,11 @@ Research R-6 and R-15 of specs/005-field-extraction: the six fields of the end-t
 prototype, in catalog order. Feature 16 (specs/022-vat-currency-fields, research R-3) adds
 the group «НДС и валюта», extracted by its own request, and the explicit set of extracted
 fields: the prototype, then the group. `FIELD_NAMES` stays the six prototype names.
+Feature 17 (specs/023-payment-terms-fields) adds the group «Оплата» and the kind `number`.
 
 `Result` must equal the CHECK on `field_value.result` in `0005_extraction.sql`; the
-extracted names must equal the CHECK on `field` in `0011_vat_currency_fields.sql`
-(tests/unit/test_fields.py checks both).
+extracted names must equal the CHECK on `field` of the latest field migration
+(tests/unit/test_fields.py, tests/integration/test_migration_0012.py).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ class Kind(StrEnum):
     DATE = "date"
     PERCENT = "percent"
     CHOICE = "choice"
+    NUMBER = "number"
 
 
 class Result(StrEnum):
@@ -68,17 +70,31 @@ VAT_FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("currency", "валюта", Kind.CHOICE, required=True, choices=("RUB", "иное")),
 )
 
-EXTRACTED_FIELDS: tuple[FieldSpec, ...] = PROTOTYPE_FIELDS + VAT_FIELDS
+# The group «Оплата» (feature 17): its own request and prompt version; all optional.
+PAYMENT_FIELDS: tuple[FieldSpec, ...] = (
+    FieldSpec("payment_days", "срок оплаты, дней", Kind.NUMBER),
+    FieldSpec(
+        "payment_day_kind", "вид дней оплаты", Kind.CHOICE, choices=("рабочих", "календарных")
+    ),
+    FieldSpec("advance_share", "доля аванса", Kind.PERCENT),
+    FieldSpec("retention_share", "гарантийное удержание", Kind.PERCENT),
+)
+
+# The fields of every group (extracted by a request of their own, after the prototype).
+GROUP_FIELDS: tuple[FieldSpec, ...] = VAT_FIELDS + PAYMENT_FIELDS
+EXTRACTED_FIELDS: tuple[FieldSpec, ...] = PROTOTYPE_FIELDS + GROUP_FIELDS
 
 FIELD_NAMES: tuple[str, ...] = tuple(field.name for field in PROTOTYPE_FIELDS)
 VAT_NAMES: tuple[str, ...] = tuple(field.name for field in VAT_FIELDS)
+GROUP_NAMES: tuple[str, ...] = tuple(field.name for field in GROUP_FIELDS)
 EXTRACTED_NAMES: tuple[str, ...] = tuple(field.name for field in EXTRACTED_FIELDS)
 
-# The order of the catalog (`docs/field-catalog.md`), for showing the fields: the group
-# stands next to the price.
+# The order of the catalog (`docs/field-catalog.md`), for showing the fields: the VAT group
+# stands next to the price, the payment group after it, before the dates.
 DISPLAY_NAMES: tuple[str, ...] = (
     "contract_number", "customer_name_short", "contractor_name_short",
     "amount_without_vat", "vat_rate", "vat_amount", "amount_with_vat", "currency",
+    "payment_days", "payment_day_kind", "advance_share", "retention_share",
     "contract_end_date",
 )
 

@@ -138,7 +138,7 @@ def test_body_fills_a_queue_and_prints_only_counts(  # type: ignore[no-untyped-d
     assert any(c["system"]["result"] == "found" for c in cards)
     # feature 16 (T031): the group «НДС и валюта» is in the demo set and in the queue
     assert {c["field"] for c in cards} & {"vat_rate", "vat_amount", "currency"}
-    assert dict(ln.split(": ") for ln in lines)["values"] == str(9 * 9)
+    assert dict(ln.split(": ") for ln in lines)["values"] == str(9 * 13)  # feature 17
 
 
 def test_body_leaves_earlier_documents_alone(  # type: ignore[no-untyped-def]

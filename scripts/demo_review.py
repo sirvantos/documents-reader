@@ -71,6 +71,9 @@ def _make_values_parseable(
     normalized = {
         names[3]: "1000000.00", names[4]: with_vat, names[5]: "2030-12-31",
         "vat_rate": "20", "vat_amount": "200000.00", "currency": "RUB",
+        # the group «Оплата» (feature 17): a term above zero days, shares within 0–100
+        "payment_days": "30", "payment_day_kind": "календарных",
+        "advance_share": "30", "retention_share": "5",
     }
     with conn.transaction():
         for field, value in normalized.items():

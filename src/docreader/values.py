@@ -39,6 +39,7 @@ _KIND_WORD = {
     Kind.IDENTIFIER: "номеру",
     Kind.NAME: "наименованию",
     Kind.PERCENT: "проценту",
+    Kind.NUMBER: "целому числу",
 }
 
 
@@ -356,15 +357,35 @@ _SPELLED_PERCENT = re.compile(r"(?P<words>[^\W\d_]+(?: [^\W\d_]+)*) ?проце�
 _RU_WORD = re.compile(r"[а-яё]+", re.IGNORECASE)
 _MAX_NUMBER_WORDS = 5
 _LETTER = r"[^\W\d_]"
-# The marks of a currency in a quote, by the variant of `currency` (research R-4); refilled
-# by the analyst's measurement. A word mark must not stand inside another word.
-CURRENCY_MARKS: dict[str, re.Pattern[str]] = {
+# The marks in a quote of a `choice` value (research R-4): the variants of `currency` and of
+# `payment_day_kind`; refilled by the analyst's measurement. A word mark must not stand inside
+# another word.
+CHOICE_MARKS: dict[str, re.Pattern[str]] = {
     "RUB": re.compile(rf"(?<!{_LETTER})(?:руб\w*|rub(?!{_LETTER}))|₽", re.IGNORECASE),
     "иное": re.compile(
         rf"(?<!{_LETTER})(?:доллар\w*|евро(?!{_LETTER})|юан\w*|фунт\w* стерлинг\w*"
         rf"|(?:usd|eur|cny|gbp|chf|jpy)(?!{_LETTER}))|[$€¥£]",
         re.IGNORECASE,
     ),
+    "рабочих": re.compile(rf"(?<!{_LETTER})рабоч\w*", re.IGNORECASE),
+    "календарных": re.compile(rf"(?<!{_LETTER})календарн\w*", re.IGNORECASE),
+}
+
+
+def _zero_mark(noun: str) -> re.Pattern[str]:
+    """A phrase that the contract has no such payment: «аванс … не предусмотрен» (within one
+    sentence) or «без аванса» (research R-5)."""
+    return re.compile(
+        rf"{noun}\w*[^.;!?\n]*?(?:\bне\s+(?:предусмотр|выплачива|производ)\w*|отсутству\w*)"
+        rf"|без\s+{noun}\w*",
+        re.IGNORECASE,
+    )
+
+
+# The phrases that confirm `0` of a percent field; other fields keep `NO_VAT`.
+ZERO_MARKS: dict[str, re.Pattern[str]] = {
+    "advance_share": _zero_mark("аванс"),
+    "retention_share": _zero_mark("удержани"),
 }
 
 
@@ -407,7 +428,7 @@ def _spelled_before(folded: str, end: int) -> tuple[int, int] | None:
     return found
 
 
-def _find_percent(normalized: str, quote: str) -> tuple[int, int] | None:
+def _find_percent(normalized: str, quote: str, field: str | None) -> tuple[int, int] | None:
     folded, offsets = _folded(quote)
     for match in _PERCENT_IN_TEXT.finditer(folded):
         if _percent_text(match["num"]) == normalized:
@@ -417,7 +438,7 @@ def _find_percent(normalized: str, quote: str) -> tuple[int, int] | None:
         if spelled is not None and str(spelled[1]) == normalized:
             return _span(offsets, spelled[0], match.end())
     if normalized == "0":
-        exempt = NO_VAT.search(folded)
+        exempt = ZERO_MARKS.get(field or "", NO_VAT).search(folded)
         if exempt is not None:
             return _span(offsets, exempt.start(), exempt.end())
     return None
@@ -428,8 +449,23 @@ def vat_rates_in(text: str) -> list[str]:
     return [_percent_text(m["num"]) for m in VAT_RATE_IN_TEXT.finditer(text)]
 
 
+def _find_days(normalized: str, quote: str) -> tuple[int, int] | None:
+    """A count of days: figures (with a bracketed spelling) or number words, then a word about
+    days. «25 числа месяца» has no word about days after it, so it is not confirmed."""
+    folded, offsets = _folded(quote)
+    for match in _DIGITS_THEN_DAYS.finditer(folded):
+        if str(int(match["num"])) == normalized:
+            return _span(offsets, match.start(), match.end())
+    for match in _DAY_WORD.finditer(folded):
+        bracket = _BRACKET_NUMBER_END.search(folded, 0, match.start())
+        spelled = _spelled_before(folded, bracket.start() if bracket else match.start())
+        if spelled is not None and str(spelled[1]) == normalized:
+            return _span(offsets, spelled[0], match.end())
+    return None
+
+
 def _find_choice(normalized: str, quote: str) -> tuple[int, int] | None:
-    pattern = CURRENCY_MARKS.get(normalized)
+    pattern = CHOICE_MARKS.get(normalized)
     if pattern is None:
         return None
     folded, offsets = _folded(quote)
@@ -452,14 +488,19 @@ def normalize(kind: Kind, value: str, choices: tuple[str, ...] = ()) -> str:
         return _normalize_percent_kind(value)
     if kind is Kind.CHOICE:
         return _normalize_choice(choices, value)
+    if kind is Kind.NUMBER:
+        return _normalize_number(value)
     return _normalize_name(value)
 
 
-def find_in_quote(kind: Kind, normalized: str, quote: str) -> tuple[int, int] | None:
+def find_in_quote(
+    kind: Kind, normalized: str, quote: str, field: str | None = None
+) -> tuple[int, int] | None:
     """`[start, end)` in `quote` of the value whose normalized form is `normalized`.
 
     A percent: its figures with «%» or «процент…», its spelling before «процент…», and for
-    `0` a phrase of `NO_VAT`; a currency: a mark of `CURRENCY_MARKS` for its variant.
+    `0` a phrase of `ZERO_MARKS[field]` (`NO_VAT` without a field or for `vat_rate`); a choice:
+    a mark of `CHOICE_MARKS` for its variant; a number: a count of days (`_find_days`).
     """
     if kind is Kind.AMOUNT:
         return next((span for value, span in _amounts_in(quote) if value == normalized), None)
@@ -468,9 +509,11 @@ def find_in_quote(kind: Kind, normalized: str, quote: str) -> tuple[int, int] | 
     if kind is Kind.IDENTIFIER:
         return _find_identifier(normalized, quote)
     if kind is Kind.PERCENT:
-        return _find_percent(normalized, quote)
+        return _find_percent(normalized, quote, field)
     if kind is Kind.CHOICE:
         return _find_choice(normalized, quote)
+    if kind is Kind.NUMBER:
+        return _find_days(normalized, quote)
     return _find_name(normalized, quote)
 
 
@@ -510,11 +553,39 @@ def _normalize_percent(value: str) -> str:
     return format(Decimal(match["num"].replace(",", ".")).normalize(), "f")
 
 
+# Number words of a count of days, as they stand before the word about days (research R-3):
+# «семи рабочих дней», «тридцати календарных дней». A bare word («семь») does not qualify.
+_DAYS_WORD = r"(?:рабоч|календарн|дн|сут)[^\W\d_]*"
+# One adjective from a closed list (banking, operations, finance, settlement stems) may stand
+# between the count and the word about days, only when that word is «дн…»/«сут…»
+# («5 банковских дней»). Any other word («10 последних дней») does not qualify, and a days
+# word («5 рабочих дней») is never taken as the adjective. The lookahead does not consume it.
+_EXTRA_ADJECTIVE = (
+    r"(?:(?:банковск|операционн|финансов|расчётн|расчетн)[^\W\d_]*(?:ых|их) (?=(?:дн|сут)))?"
+)
+_SPELLED_DAYS = re.compile(
+    rf"(?P<words>[^\W\d_]+(?: [^\W\d_]+)*?)\s*(?:\(\s*\d+\s*\)\s*)?{_DAYS_WORD}(?: [^\W\d_]+)*",
+    re.IGNORECASE,
+)
+# A count of days in a quote: figures then the word about days; the same after a spelling.
+_DIGITS_THEN_DAYS = re.compile(
+    rf"(?<![\d.,])(?P<num>\d+)(?: ?\([^()]{{1,80}}\))? ?{_EXTRA_ADJECTIVE}{_DAYS_WORD}",
+    re.IGNORECASE,
+)
+_DAY_WORD = re.compile(rf"(?<![^\W\d_]){_EXTRA_ADJECTIVE}{_DAYS_WORD}", re.IGNORECASE)
+_BRACKET_NUMBER_END = re.compile(r"\(\s*\d+\s*\)\s*$")
+
+
 def _normalize_number(value: str) -> str:
-    match = _WHOLE_NUMBER.fullmatch(value.strip())
-    if match is None:
-        raise ValueError("значение не приводится к целому числу")
-    return str(int(match["num"]))
+    text = value.strip()
+    match = _WHOLE_NUMBER.fullmatch(text)
+    if match is not None:
+        return str(int(match["num"]))
+    spelled = _SPELLED_DAYS.fullmatch(" ".join(text.split()))
+    number = numwords.words_to_int(spelled["words"]) if spelled else None
+    if number is None:
+        raise ValueNotNormalized(Kind.NUMBER)
+    return str(number)
 
 
 def _choice_key(text: str) -> str:
@@ -536,8 +607,6 @@ def normalize_field(field: CatalogField, value: str) -> str:
         return normalize(Kind(kind), value, field.choices)
     if kind == "requisite":
         return _normalize_requisite(field, value)
-    if kind == "number":
-        return _normalize_number(value)
     return value.strip()  # free_text, list, records: assessed by hand
 
 

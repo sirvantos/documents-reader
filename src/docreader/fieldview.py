@@ -15,7 +15,7 @@ from psycopg.rows import dict_row
 from docreader import checks
 from docreader.config import Settings
 from docreader.errors import UserError
-from docreader.fields import DISPLAY_NAMES, VAT_NAMES
+from docreader.fields import DISPLAY_NAMES, GROUP_NAMES
 from docreader.fields import spec as field_spec
 from docreader.ids import format_clause_id
 from docreader.quality import LOW_QUALITY
@@ -182,8 +182,8 @@ def load_fields(conn: psycopg.Connection, seq: int) -> FieldsView:
         spec = field_spec(name)
         r = by_field.get(name)
         if r is None:
-            if name in VAT_NAMES:
-                continue  # extracted before feature 16 and not yet backfilled
+            if name in GROUP_NAMES:
+                continue  # extracted before the group was added and not yet backfilled
             raise UserError(
                 f"Поля {doc_id} неполные ({spec.name}) — выполните docreader extract {doc_id}"
             )

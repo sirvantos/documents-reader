@@ -35,7 +35,7 @@ import psycopg
 
 from docreader import extraction_prompt
 from docreader.config import ExtractionSettings, load_settings
-from tests.fakes.llm import RECORDINGS_DIR, is_vat_request, request_sha256, write_recording
+from tests.fakes.llm import RECORDINGS_DIR, is_group_request, request_sha256, write_recording
 from tests.synthetic import make_pdfs
 from tests.synthetic.record_recognition import RefusedPath, check_pdfs
 from tests.synthetic.recording import (
@@ -118,8 +118,11 @@ def _record_one(
     doc_id = row[0]
     run_step("read", "read")
     run_step("parse", "parse")
-    # the group «НДС и валюта» is answered but not recorded (its recordings: T033)
-    transport = RecordingTransport(transport_factory(), keep=lambda body: not is_vat_request(body))
+    # the groups «НДС и валюта» and «Оплата» are answered but not recorded (their recordings:
+    # T033 of feature 16, T027 of feature 17)
+    transport = RecordingTransport(
+        transport_factory(), keep=lambda body: not is_group_request(body)
+    )
     with recording_client(transport):
         run_step("extract", "extract", doc_id)
     path = recordings_dir / f"{variant}.json"

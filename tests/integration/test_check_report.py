@@ -63,7 +63,7 @@ def test_report_numbers(cli, db, setup) -> None:  # type: ignore[no-untyped-def]
     assert m["rules"]["amount_words"] == {"fired": 1, "fired_on_wrong": 1}
     assert m["rules"]["vat_consistent"] == {"fired": 2, "fired_on_wrong": 1}
     assert report["outside"] == {"no_gold": 5, "stale": 0}
-    assert report["checks_version"] == "16.1" and len(report["gold_version"]) == 12
+    assert report["checks_version"] == "17.1" and len(report["gold_version"]) == 12
 
 
 def test_record_and_cases_in_the_results_table(cli, db, data_dir, setup) -> None:  # type: ignore[no-untyped-def]
@@ -72,7 +72,7 @@ def test_record_and_cases_in_the_results_table(cli, db, data_dir, setup) -> None
         "SELECT stage, label, provenance FROM eval_result WHERE id = %s", (report["record"],)
     ).fetchone()
     assert (stage, label) == ("checks", "правила 06.1")
-    assert provenance["checks_version"] == "16.1"
+    assert provenance["checks_version"] == "17.1"
     assert provenance["settings"]["vat_rate"] == 20.0
     assert provenance["extraction_runs"] and provenance["check_runs"]
     outcomes = dict(db.execute(

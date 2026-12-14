@@ -71,14 +71,18 @@ def _check_json(cli, *args: str) -> dict:  # type: ignore[no-untyped-def]
 
 def test_every_field_gets_one_status_and_the_expected_rules(cli, db, docs) -> None:  # type: ignore[no-untyped-def]
     report = _check_json(cli)
-    assert report["checks_version"] == "16.1"
+    assert report["checks_version"] == "17.1"
     assert report["totals"]["checked"] == len(docs) and report["totals"]["skipped"] == 0
-    assert sum(report["totals"]["fields"].values()) == 9 * len(docs)
-    # feature 16: the group answer of the fixtures finds the currency only
-    group_not_found = {("vat_rate", "not_found", ()), ("vat_amount", "not_found", ())}
+    assert sum(report["totals"]["fields"].values()) == 13 * len(docs)  # thirteen since feature 17
+    # feature 16: the group answer of the fixtures finds the currency only;
+    # feature 17: and none of the four payment fields
+    group_not_found = {("vat_rate", "not_found", ()), ("vat_amount", "not_found", ())} | {
+        (name, "not_found", ())
+        for name in ("payment_days", "payment_day_kind", "advance_share", "retention_share")
+    }
     for name, doc in docs.items():
         statuses = _statuses(db, doc)
-        assert len(statuses) == 9, name  # SC-001
+        assert len(statuses) == 13, name  # SC-001
         assert statuses["currency"] == ("accepted", ()), name
         not_accepted = {(f, s, r) for f, (s, r) in statuses.items() if s != "accepted"}
         assert group_not_found <= not_accepted, name
@@ -97,7 +101,7 @@ def test_rule_outcomes_are_stored_for_every_rule(cli, db, docs) -> None:  # type
     by = {(f, r): (o, why) for f, r, o, why in rows}
     assert by[("amount_without_vat", "vat_consistent")] == ("not_applied", "exempt")
     assert by[("contract_number", "required")] == ("passed", None)
-    assert len({r for _, r in by}) == 11  # 7 of feature 06 and 4 of feature 16
+    assert len({r for _, r in by}) == 12  # 7 of feature 06, 4 of feature 16, 1 of feature 17
 
 
 def test_second_run_has_nothing_to_do_and_again_gives_the_same(cli, db, docs) -> None:  # type: ignore[no-untyped-def]
@@ -161,6 +165,6 @@ def test_text_output_is_clean(cli, db, docs) -> None:  # type: ignore[no-untyped
     result = cli("check")
     assert result.exit_code == 0, result.stderr
     assert "Итого: проверено 9" in result.stdout
-    assert "правила 16.1" in result.stdout
+    assert "правила 17.1" in result.stdout
     assert_check_output_clean(db, result.stdout + result.stderr)
     assert_check_output_clean(db, cli("check", "--again", "--json").stdout)

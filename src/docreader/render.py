@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import PurePath
 from typing import TYPE_CHECKING
 
-from docreader import numwords, pipeline
+from docreader import extraction_groups, numwords, pipeline
 from docreader import table_query as tq
 from docreader.answer_check import AnswerOutcome, ClaimStatus
 from docreader.checks import CHECKS_VERSION, CellState, FieldStatus, reason_text
@@ -935,9 +935,14 @@ def render_extract_text(result: ExtractRun) -> str:
         f"полей найдено {totals['fields_found']}, не найдено {totals['fields_not_found']}, "
         f"отклонено {totals['fields_rejected']}"
     )
+    group_prompts = "".join(
+        f", подсказка {group.prompt_label} {result.group_prompt_versions[group.key]}"
+        for group in extraction_groups.GROUPS
+        if group.key in result.group_prompt_versions
+    )
     details = (
         f"запуск {result.run_id}, модель {result.model}, "
-        f"подсказка {result.prompt_version}, подсказка НДС {result.vat_prompt_version}"
+        f"подсказка {result.prompt_version}{group_prompts}"
     )
     return _run_text(result, _extract_document_line, total, details)
 

@@ -79,17 +79,44 @@ VAT_NOT_FOUND = json.dumps(
     ensure_ascii=False,
 )
 
+# The answer of the group «Оплата» (feature 17) when a test scripts none: nothing found.
+PAYMENT_NOT_FOUND = json.dumps(
+    {
+        name: {"found": False, "value": None, "quote": None, "clause": None}
+        for name in ("payment_days", "payment_day_kind", "advance_share", "retention_share")
+    },
+    ensure_ascii=False,
+)
+
 Answer = str | Exception | httpx2.Response
+
+
+def _system_holds(body: dict[str, Any], prompt: str) -> bool:
+    # Instructor may append the answer schema to the system message
+    messages = body.get("messages") or []
+    content = messages[0].get("content") if messages else None
+    return isinstance(content, str) and prompt in content
 
 
 def is_vat_request(body: dict[str, Any]) -> bool:
     """A request of the group «НДС и валюта» (feature 16): its system message holds the
-    group's prompt (Instructor may append the answer schema to it)."""
+    group's prompt."""
     from docreader import extraction_vat_prompt
 
-    messages = body.get("messages") or []
-    content = messages[0].get("content") if messages else None
-    return isinstance(content, str) and extraction_vat_prompt.SYSTEM_PROMPT in content
+    return _system_holds(body, extraction_vat_prompt.SYSTEM_PROMPT)
+
+
+def is_payment_request(body: dict[str, Any]) -> bool:
+    """A request of the group «Оплата» (feature 17): its system message holds the group's
+    prompt."""
+    from docreader import extraction_payment_prompt
+
+    return _system_holds(body, extraction_payment_prompt.SYSTEM_PROMPT)
+
+
+def is_group_request(body: dict[str, Any]) -> bool:
+    """A request of any field group, not of the prototype."""
+    return is_vat_request(body) or is_payment_request(body)
 
 
 def _reply(answer: Answer) -> httpx2.Response:
@@ -112,6 +139,10 @@ class ScriptedModel:
     order, and are kept in `vat_requests`; once `vat` is used up (or not given) the group
     gets `VAT_NOT_FOUND`, so a test of the prototype fields scripts only their answers.
     `strict_vat` makes a missing group answer an HTTP 500 instead.
+
+    Requests of the group «Оплата» (feature 17) work the same way with `payment`,
+    `payment_requests`, `PAYMENT_NOT_FOUND` and `strict_payment`. `kinds` lists every chat
+    request in order: "prototype", "vat" or "payment".
     """
 
     def __init__(
@@ -119,14 +150,20 @@ class ScriptedModel:
         *answers: Answer,
         vat: tuple[Answer, ...] | list[Answer] = (),
         strict_vat: bool = False,
+        payment: tuple[Answer, ...] | list[Answer] = (),
+        strict_payment: bool = False,
         models_error: Exception | None = None,
     ) -> None:
         self._answers = list(answers)
         self._vat = list(vat)
         self._strict_vat = strict_vat
+        self._payment = list(payment)
+        self._strict_payment = strict_payment
         self._models_error = models_error
         self.requests: list[dict[str, Any]] = []
         self.vat_requests: list[dict[str, Any]] = []
+        self.payment_requests: list[dict[str, Any]] = []
+        self.kinds: list[str] = []
         self.urls: list[str] = []
         self.transport = httpx2.MockTransport(self._handle)
 
@@ -136,6 +173,9 @@ class ScriptedModel:
     def add_vat(self, *answers: Answer) -> None:
         self._vat.extend(answers)
 
+    def add_payment(self, *answers: Answer) -> None:
+        self._payment.extend(answers)
+
     @property
     def remaining(self) -> int:
         return len(self._answers)
@@ -143,6 +183,10 @@ class ScriptedModel:
     @property
     def remaining_vat(self) -> int:
         return len(self._vat)
+
+    @property
+    def remaining_payment(self) -> int:
+        return len(self._payment)
 
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
         self.urls.append(str(request.url))
@@ -153,12 +197,14 @@ class ScriptedModel:
         if request.method == "POST" and request.url.path.endswith("/chat/completions"):
             body = json.loads(request.content)
             if is_vat_request(body):
+                self.kinds.append("vat")
                 self.vat_requests.append(body)
-                if self._vat:
-                    return _reply(self._vat.pop(0))
-                if self._strict_vat:
-                    return httpx2.Response(500, json={"error": "ScriptedModel: no group answers"})
-                return _reply(VAT_NOT_FOUND)
+                return _group_reply(self._vat, self._strict_vat, VAT_NOT_FOUND)
+            if is_payment_request(body):
+                self.kinds.append("payment")
+                self.payment_requests.append(body)
+                return _group_reply(self._payment, self._strict_payment, PAYMENT_NOT_FOUND)
+            self.kinds.append("prototype")
             self.requests.append(body)
             if not self._answers:
                 # a 500, not an exception: openai would turn an exception into a connection
@@ -166,6 +212,15 @@ class ScriptedModel:
                 return httpx2.Response(500, json={"error": "ScriptedModel: no answers left"})
             return _reply(self._answers.pop(0))
         return httpx2.Response(404, json={"error": f"unexpected {request.method} {request.url}"})
+
+
+def _group_reply(answers: list[Answer], strict: bool, not_found: str) -> httpx2.Response:
+    """The next scripted answer of a group; then «nothing found», or an HTTP 500 if `strict`."""
+    if answers:
+        return _reply(answers.pop(0))
+    if strict:
+        return httpx2.Response(500, json={"error": "ScriptedModel: no group answers"})
+    return _reply(not_found)
 
 
 def load_recording(
@@ -227,6 +282,7 @@ class RecordedModel:
             )
         self.unknown_requests: list[str] = []
         self.vat_requests = 0
+        self.payment_requests = 0
         self.transport = httpx2.MockTransport(self._handle)
 
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
@@ -238,6 +294,10 @@ class RecordedModel:
             # T033): its request gets «nothing found», never a recorded answer of feature 05
             self.vat_requests += 1
             return _reply(VAT_NOT_FOUND)
+        if is_payment_request(body):
+            # the group «Оплата» (feature 17) has no recordings either (analyst's task T027)
+            self.payment_requests += 1
+            return _reply(PAYMENT_NOT_FOUND)
         digest = request_sha256(body)
         answers = self._by_request.get(digest)
         if not answers:
