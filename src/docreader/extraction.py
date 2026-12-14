@@ -20,7 +20,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass, field
 from typing import Any, LiteralString
 
 import psycopg
@@ -30,7 +30,6 @@ from docreader import (
     extraction_payment_prompt,
     extraction_prompt,
     extraction_text,
-    extraction_vat_prompt,
     llm,
     runs,
     stages,
@@ -80,7 +79,13 @@ class ExtractRun(StageRun[ExtractedDocument]):
 
     model: str | None = None
     prompt_version: str | None = None
-    vat_prompt_version: str | None = None  # the group «НДС и валюта» (feature 16)
+    # prompt version of each group by its key in `GROUPS` (feature 16: «vat»; feature 17: «payment»)
+    group_prompt_versions: dict[str, str] = field(default_factory=dict)
+    vat_prompt_version: InitVar[str | None] = None  # the same as group_prompt_versions["vat"]
+
+    def __post_init__(self, vat_prompt_version: str | None) -> None:
+        if vat_prompt_version is not None:
+            self.group_prompt_versions["vat"] = vat_prompt_version
 
     @property
     def totals(self) -> ExtractTotals:
@@ -96,11 +101,10 @@ class ExtractRun(StageRun[ExtractedDocument]):
         }
 
     def _head(self) -> dict[str, Any]:
-        return {
-            "model": self.model,
-            "prompt_version": self.prompt_version,
-            "vat_prompt_version": self.vat_prompt_version,
-        }
+        head: dict[str, Any] = {"model": self.model, "prompt_version": self.prompt_version}
+        for group in extraction_groups.GROUPS:
+            head[f"{group.key}_prompt_version"] = self.group_prompt_versions.get(group.key)
+        return head
 
 
 # The start of the reason of a document that failed with an exception; its part of the stage
@@ -561,8 +565,14 @@ def extract_documents(
     run_settings = {
         "extraction": settings.settings_for_run()["extraction"],
         "prompt_sha256": extraction_prompt.prompt_sha256(),
-        "vat_prompt_version": extraction_vat_prompt.PROMPT_VERSION,
-        "vat_prompt_sha256": extraction_vat_prompt.prompt_sha256(),
+        **{
+            f"{group.key}_{name}": value
+            for group in extraction_groups.GROUPS
+            for name, value in (
+                ("prompt_version", group.prompt.PROMPT_VERSION),
+                ("prompt_sha256", group.prompt.prompt_sha256()),
+            )
+        },
         "served_model": served,
     }
     run_id = runs.start_run(conn, RunStage.EXTRACTION, run_settings, label)
@@ -573,7 +583,9 @@ def extract_documents(
     result.run_id = run_id
     result.model = settings.extraction.model
     result.prompt_version = extraction_prompt.PROMPT_VERSION
-    result.vat_prompt_version = extraction_vat_prompt.PROMPT_VERSION
+    result.group_prompt_versions = {
+        group.key: group.prompt.PROMPT_VERSION for group in extraction_groups.GROUPS
+    }
     try:
         for number, doc_id in enumerate(chosen, 1):
             if on_document is not None:

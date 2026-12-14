@@ -99,8 +99,9 @@ def test_extract_base_gives_the_truth(cli, db, base, use_model) -> None:
     (doc,) = report["documents"]
     assert doc["document_id"] == base
     assert (doc["state"], doc["reason"]) == ("done", None)
-    # feature 16: the counts cover the group «НДС и валюта» too (the fake finds nothing there)
-    assert (doc["found"], doc["not_found"], doc["rejected"]) == (6, 3, 0)
+    # feature 16: the counts cover the group «НДС и валюта» too (the fake finds nothing there);
+    # feature 17: and the four payment fields
+    assert (doc["found"], doc["not_found"], doc["rejected"]) == (6, 7, 0)
     assert doc["not_found_fields"] == list(VAT_NAMES) and doc["rejected_fields"] == []
     assert isinstance(doc["seconds"], (int, float))
     assert report["totals"] == {
@@ -408,7 +409,7 @@ def test_missing_variant_two_not_found(cli, db, tmp_path, use_model) -> None:
     assert_matches_truth(db, doc, "missing")
     assert stage(db, doc, "extraction")[:2] == ("done", None)
     (d,) = report["documents"]
-    assert (d["found"], d["not_found"], d["rejected"]) == (4, 5, 0)
+    assert (d["found"], d["not_found"], d["rejected"]) == (4, 9, 0)  # feature 17: +4 payment
     assert d["not_found_fields"] == [
         "vat_rate", "vat_amount", "amount_with_vat", "currency", "contract_end_date"
     ]

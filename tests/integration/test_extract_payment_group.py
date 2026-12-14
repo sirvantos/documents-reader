@@ -137,9 +137,9 @@ def test_payment_not_found_writes_four_rows_and_keeps_the_state_done(
 def test_a_rejected_payment_field_is_the_groups_part_of_the_reason(
     cli, db, tmp_path, use_model
 ) -> None:
-    # «10 банковских дней»: no word of the days after the number, the value is not confirmed
+    # «25» against the quote «… 10 банковских дней»: the number is not in it, not confirmed
     (doc,) = add_vat(cli, tmp_path / "in", "vat-base")
-    extract(cli, use_model, doc, FOUND_DAYS)
+    extract(cli, use_model, doc, payment(payment_days=field("25", PAY_QUOTE, "3.1")))
     assert field_rows(db, doc, PAYMENT_NAMES)["payment_days"]["result"] == "rejected"
     assert stage(db, doc, "extraction")[:2] == (
         "needs_review", "Оплата: отклонено: срок оплаты, дней — значение не подтверждено цитатой"

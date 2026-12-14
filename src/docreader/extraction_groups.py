@@ -36,6 +36,7 @@ class ExtractionGroup:
 
     key: str
     title: str
+    prompt_label: str  # the name of the group's prompt in the output header («подсказка НДС 16.1»)
     fields: tuple[FieldSpec, ...]
     prompt: GroupPrompt
     answer: type[BaseModel]  # the answer schema of `prompt`
@@ -45,6 +46,7 @@ class ExtractionGroup:
 VAT = ExtractionGroup(
     key="vat",
     title="НДС и валюта",
+    prompt_label="НДС",
     fields=VAT_FIELDS,
     prompt=extraction_vat_prompt,
     answer=VatAnswer,
@@ -55,6 +57,7 @@ VAT = ExtractionGroup(
 PAYMENT = ExtractionGroup(
     key="payment",
     title="Оплата",
+    prompt_label="оплаты",
     fields=PAYMENT_FIELDS,
     prompt=extraction_payment_prompt,
     answer=PaymentAnswer,
