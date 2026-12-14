@@ -8,14 +8,18 @@ and its answers are built here from the truth of the variant (R-14).
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 from docreader.fields import FIELD_NAMES
-from tests.integration.test_read import add_files
+from tests.fakes.llm import TERMS_NOT_FOUND
+from tests.integration.test_read import add_files as add_files  # re-exported for scenario tests
+from tests.integration.test_read import stage as stage  # re-exported for scenario tests
 from tests.synthetic import make_pdfs as mk
+from tests.synthetic import make_terms as mt
 
 # What the model would write for `base`: value as written, quote, clause as printed.
 BASE_ANSWERS: dict[str, tuple[str, str, str]] = {
@@ -89,6 +93,40 @@ def field_rows(
     )
     names = [c.name for c in cur.description]
     return {r[0]: dict(zip(names, r, strict=True)) for r in cur.fetchall()}
+
+
+# --- feature 24: the group «Сроки и гарантия» (shared by its scenario tests) --------------
+
+NOTHING = answer(**dict.fromkeys(FIELD_NAMES, NOT_FOUND))
+TERMS_NAMES = ("work_end_date", "warranty_works_months", "performance_security_amount")
+
+
+def terms(**fields: dict[str, Any]) -> str:
+    """A reply to the request of the group: nothing found, with `fields` replaced."""
+    data = json.loads(TERMS_NOT_FOUND)
+    data.update(fields)
+    return json.dumps(data, ensure_ascii=False)
+
+
+def terms_expect(variant: str, name: str) -> dict[str, Any]:
+    """The truth of one field of a variant of `make_terms`."""
+    return mt.terms_truth(variant)["fields"][name]  # type: ignore[index,no-any-return]  # truth is a plain dict
+
+
+def terms_quote(variant: str, name: str) -> str:
+    """The logical line of the truth without its clause number: what the model copies."""
+    return re.sub(r"^\d+\.\d+\.\s+", "", terms_expect(variant, name)["quote"])
+
+
+def terms_clause(variant: str, name: str) -> str:
+    match = re.match(r"(\d+\.\d+)\.", terms_expect(variant, name)["quote"])
+    assert match is not None
+    return match.group(1)
+
+
+def said(variant: str, name: str, value: str) -> dict[str, Any]:
+    """The answer of a correct model for a field found in the truth of the variant."""
+    return field(value, terms_quote(variant, name), terms_clause(variant, name))
 
 
 def text_sha(db, doc_id: str) -> str:
