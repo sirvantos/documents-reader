@@ -22,6 +22,7 @@ from typing import Any, LiteralString
 import psycopg
 
 from docreader import (
+    extraction_groups,
     extraction_prompt,
     extraction_text,
     extraction_vat_prompt,
@@ -168,7 +169,8 @@ def _pages(conn: psycopg.Connection, doc_id: str, codes: Sequence[str]) -> list[
 # A section shorter than this is a heading without its text: the whole shown text is read.
 MIN_PRICE_SECTION_CHARS = 50
 MAX_GROUP_REQUESTS = 2  # the price section, then once over the whole shown text
-_PRICE_TITLE = re.compile(r"(?<![а-яё])(?:цен|стоимост|расч[её]т)", re.IGNORECASE)
+# the pattern lives in its group; the name stays for the tests of feature 17 (T009)
+_PRICE_TITLE = extraction_groups.VAT.section_title
 # The reason of the group in the stage state starts with this, so that a later run of the
 # group alone replaces its own part and keeps the prototype's (research R-8).
 GROUP_REASON = "НДС и валюта"
@@ -202,7 +204,7 @@ def group_section(
 
 def price_section(heads: Sequence[SectionHead], shown_end: int) -> tuple[int, int] | None:
     """`group_section` for the price section («НДС и валюта» group)."""
-    return group_section(heads, shown_end, _PRICE_TITLE)
+    return group_section(heads, shown_end, extraction_groups.VAT.section_title)
 
 
 def _section_heads(conn: psycopg.Connection, doc_id: str) -> list[SectionHead]:
