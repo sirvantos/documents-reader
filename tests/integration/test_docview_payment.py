@@ -44,7 +44,7 @@ def test_payment_group_rows_are_the_four_fields_in_order(db, cli, doc) -> None:
     table = _table(db, cli, doc)
     (group,) = [g for g in table.groups if g.title == "Оплата"]
     assert [r.field for r in group.rows] == list(PAYMENT_NAMES)
-    assert sum(len(g.rows) for g in table.groups) == 13
+    assert sum(len(g.rows) for g in table.groups) == 16  # 13 -> 16 since feature 18 (а)
 
 
 def test_payment_rows_carry_status_like_the_prototype_rows(db, cli, doc) -> None:
@@ -73,7 +73,7 @@ def test_contract_without_payment_rows_has_no_payment_group(db, cli, doc) -> Non
     )
     table = _table(db, cli, doc)
     assert "Оплата" not in [g.title for g in table.groups]
-    assert sum(len(g.rows) for g in table.groups) == 9
+    assert sum(len(g.rows) for g in table.groups) == 12  # 9 -> 12 since feature 18 (а)
 
 
 def test_document_list_still_takes_number_and_parties() -> None:

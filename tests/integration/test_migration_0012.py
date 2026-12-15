@@ -33,7 +33,7 @@ def test_constraints_keep_their_names(db: psycopg.Connection) -> None:
 
 @pytest.mark.parametrize("table", TABLES)
 def test_check_lists_the_extracted_names(db: psycopg.Connection, table: str) -> None:
-    assert len(EXTRACTED_NAMES) == 13
+    assert len(EXTRACTED_NAMES) == 16
     assert _check_values(db, table, "field") == set(EXTRACTED_NAMES)
 
 

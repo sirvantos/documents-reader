@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from functools import cache
@@ -464,6 +466,136 @@ def _find_days(normalized: str, quote: str) -> tuple[int, int] | None:
     return None
 
 
+# --- months of a warranty (feature 024, research R-4) ---------------------------------------
+
+# A term of months: «месяц…», «мес», «мес.» count as months, «год…»/«лет» as twelve months each.
+_MONTH_UNIT = (
+    r"(?:(?P<month>мес(?:яц[^\W\d_]*|\.)?)|(?P<year>год[^\W\d_]*|лет))(?![^\W\d_])"
+)
+_UNIT_WORD = re.compile(rf"(?<![^\W\d_]){_MONTH_UNIT}", re.IGNORECASE)
+_TERM_FIGURES = re.compile(r"(?P<num>\d+(?:[.,]\d+)?)(?: ?\((?P<spelled>[^()]*)\))?")
+_TERM_WORDS = re.compile(r"(?P<words>[^\d()]+?)(?: ?\( ?(?P<num>\d+) ?\))?")
+# In a quote: figures (with a bracketed spelling) right before the unit word.
+_FIGURES_THEN_UNIT = re.compile(
+    rf"(?<![\d.,])(?P<num>\d+(?:[.,]\d+)?)(?: ?\((?P<spelled>[^()]{{1,80}})\))? ?{_MONTH_UNIT}",
+    re.IGNORECASE,
+)
+# Between the years and the months of one value: «2 года и 6 месяцев», «2 года, 6 месяцев».
+_TERM_JOINT = re.compile(r"[ ,]*(?:и )?")
+# In a quote «и» or a space binds them into one record that counts only as a whole; after a
+# comma the pair is a record and so is each term, since «5 лет, 36 месяцев на оборудование»
+# may be two terms (FR-007).
+_QUOTE_TERM_BOUND = re.compile(r"\s*(?:и\s+)?")
+_QUOTE_TERM_COMMA = re.compile(r"\s*,\s*")
+
+
+def _months(count: Decimal, years: bool) -> int | None:
+    """`count` of the unit in whole months, or None when the months are not whole."""
+    months = count * 12 if years else count
+    return int(months) if months == months.to_integral_value() else None
+
+
+def _spelling_agrees(num: str, spelled: str | None) -> bool:
+    """The bracketed spelling after figures («5 (пять)») gives the same number, or is absent."""
+    if spelled is None:
+        return True
+    number = numwords.words_to_int(spelled)
+    return number is not None and Decimal(number) == Decimal(num.replace(",", "."))
+
+
+def _term_months(amount: str, years: bool) -> int | None:
+    """The months of «60», «5 (пять)», «шестьдесят», «шестьдесят (60)» before a unit word."""
+    figures = _TERM_FIGURES.fullmatch(amount)
+    if figures is not None:
+        if not _spelling_agrees(figures["num"], figures["spelled"]):
+            return None
+        return _months(Decimal(figures["num"].replace(",", ".")), years)
+    spelled = _TERM_WORDS.fullmatch(amount)
+    number = numwords.words_to_int(spelled["words"]) if spelled else None
+    if number is None or (spelled and spelled["num"] and int(spelled["num"]) != number):
+        return None
+    return _months(Decimal(number), years)
+
+
+def _normalize_months(value: str) -> str:
+    """«60 (шестьдесят) месяцев», «5 лет», «2,5 года», «2 года и 6 месяцев», «60» → months.
+
+    Days, weeks, fractions in words and fractional years without whole months do not fit; so do
+    more terms than one of years followed by one of months («1 год 1 год», «6 месяцев 2 года»).
+    """
+    text = " ".join(unicodedata.normalize("NFC", value).lower().replace("ё", "е").split())
+    text = text.removesuffix(".").strip()
+    if re.fullmatch(r"\d+", text):
+        return str(int(text))
+    total, start, terms, after_years = 0, 0, 0, False
+    for unit in _UNIT_WORD.finditer(text):
+        years = unit["year"] is not None
+        amount = text[start : unit.start()].strip()
+        if terms:
+            if not after_years or years:
+                raise ValueNotNormalized(Kind.NUMBER)
+            amount = _TERM_JOINT.sub("", amount, count=1)
+        months = _term_months(amount, years)
+        if months is None:
+            raise ValueNotNormalized(Kind.NUMBER)
+        total, start, terms, after_years = total + months, unit.end(), terms + 1, years
+    if not terms or text[start:].strip():
+        raise ValueNotNormalized(Kind.NUMBER)
+    return str(total)
+
+
+def _month_terms(folded: str) -> list[tuple[int, int, int, bool]]:
+    """Every term of months in a folded quote: (start, end, months, in years), in text order."""
+    terms: dict[int, tuple[int, int, int, bool]] = {}
+    for match in _FIGURES_THEN_UNIT.finditer(folded):
+        if not _spelling_agrees(match["num"], match["spelled"]):
+            continue
+        years = match["year"] is not None
+        months = _months(Decimal(match["num"].replace(",", ".")), years)
+        if months is not None:
+            terms[match.end()] = (match.start(), match.end(), months, years)
+    for unit in _UNIT_WORD.finditer(folded):
+        if unit.end() in terms:
+            continue
+        bracket = _BRACKET_NUMBER_END.search(folded, 0, unit.start())
+        spelled = _spelled_before(folded, bracket.start() if bracket else unit.start())
+        if spelled is None:
+            continue
+        start = spelled[0] + 2 if folded.startswith("и ", spelled[0]) else spelled[0]
+        years = unit["year"] is not None
+        terms[unit.end()] = (start, unit.end(), spelled[1] * (12 if years else 1), years)
+    return sorted(terms.values())
+
+
+def _find_months(normalized: str, quote: str) -> tuple[int, int] | None:
+    """A record of months in the quote that comes to `normalized`; a years term followed by a
+    months term joined by «и» («2 года и 6 месяцев») is one record and counts only as a whole;
+    joined by a comma («2 года, 6 месяцев», «5 лет, 36 месяцев на оборудование») the pair and
+    each term are records."""
+    folded, offsets = _folded(quote)
+    terms = _month_terms(folded)
+    records: list[tuple[int, int, int]] = []
+    i = 0
+    while i < len(terms):
+        start, end, months, years = terms[i]
+        if i + 1 < len(terms) and years and not terms[i + 1][3]:
+            nxt = terms[i + 1]
+            joint = folded[end : nxt[0]]
+            bound = _QUOTE_TERM_BOUND.fullmatch(joint) is not None
+            if bound or _QUOTE_TERM_COMMA.fullmatch(joint):
+                records.append((start, nxt[1], months + nxt[2]))
+                if not bound:
+                    records += [(start, end, months), (nxt[0], nxt[1], nxt[2])]
+                i += 2
+                continue
+        records.append((start, end, months))
+        i += 1
+    for start, end, months in records:
+        if str(months) == normalized:
+            return _span(offsets, start, end)
+    return None
+
+
 def _find_choice(normalized: str, quote: str) -> tuple[int, int] | None:
     pattern = CHOICE_MARKS.get(normalized)
     if pattern is None:
@@ -476,8 +608,11 @@ def _find_choice(normalized: str, quote: str) -> tuple[int, int] | None:
 # --- the two entry points ------------------------------------------------------------------
 
 
-def normalize(kind: Kind, value: str, choices: tuple[str, ...] = ()) -> str:
-    """The normalized value of `kind`, or ValueNotNormalized; `choices` of a `choice` field."""
+def normalize(
+    kind: Kind, value: str, choices: tuple[str, ...] = (), field: str | None = None
+) -> str:
+    """The normalized value of `kind`, or ValueNotNormalized; `choices` of a `choice` field,
+    `field` picks the unit of a `number` (`NUMBER_UNITS`, days by default)."""
     if kind is Kind.AMOUNT:
         return _normalize_amount(value)
     if kind is Kind.DATE:
@@ -489,7 +624,7 @@ def normalize(kind: Kind, value: str, choices: tuple[str, ...] = ()) -> str:
     if kind is Kind.CHOICE:
         return _normalize_choice(choices, value)
     if kind is Kind.NUMBER:
-        return _normalize_number(value)
+        return _number_unit(field).normalize(value)
     return _normalize_name(value)
 
 
@@ -500,7 +635,8 @@ def find_in_quote(
 
     A percent: its figures with «%» or «процент…», its spelling before «процент…», and for
     `0` a phrase of `ZERO_MARKS[field]` (`NO_VAT` without a field or for `vat_rate`); a choice:
-    a mark of `CHOICE_MARKS` for its variant; a number: a count of days (`_find_days`).
+    a mark of `CHOICE_MARKS` for its variant; a number: a count in the unit of the field
+    (`NUMBER_UNITS`; days by default, `_find_days`).
     """
     if kind is Kind.AMOUNT:
         return next((span for value, span in _amounts_in(quote) if value == normalized), None)
@@ -513,7 +649,7 @@ def find_in_quote(
     if kind is Kind.CHOICE:
         return _find_choice(normalized, quote)
     if kind is Kind.NUMBER:
-        return _find_days(normalized, quote)
+        return _number_unit(field).find(normalized, quote)
     return _find_name(normalized, quote)
 
 
@@ -588,6 +724,26 @@ def _normalize_number(value: str) -> str:
     return str(number)
 
 
+@dataclass(frozen=True)
+class NumberUnit:
+    """How a `number` field is normalized and found in its quote."""
+
+    normalize: Callable[[str], str]
+    find: Callable[[str, str], tuple[int, int] | None]
+
+
+_DAYS = NumberUnit(_normalize_number, _find_days)
+# The unit of a `number` field (research R-4): the one place of the choice; a field without an
+# entry counts days (feature 023).
+NUMBER_UNITS: dict[str, NumberUnit] = {
+    "warranty_works_months": NumberUnit(_normalize_months, _find_months),
+}
+
+
+def _number_unit(field: str | None) -> NumberUnit:
+    return NUMBER_UNITS.get(field or "", _DAYS)
+
+
 def _choice_key(text: str) -> str:
     return text.strip().casefold().replace("ё", "е")
 
@@ -604,7 +760,7 @@ def normalize_field(field: CatalogField, value: str) -> str:
     """The normalized value of a catalog field of any kind; ValueError when it does not fit."""
     kind = field.kind.value
     if kind in {k.value for k in Kind}:
-        return normalize(Kind(kind), value, field.choices)
+        return normalize(Kind(kind), value, field.choices, field=field.name)
     if kind == "requisite":
         return _normalize_requisite(field, value)
     return value.strip()  # free_text, list, records: assessed by hand

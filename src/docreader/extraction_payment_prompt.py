@@ -16,7 +16,7 @@ import json
 
 from pydantic import BaseModel, ConfigDict
 
-from docreader.extraction_prompt import FieldAnswer
+from docreader.extraction_prompt import ConflictFieldAnswer
 
 PROMPT_VERSION = "17.1"
 
@@ -76,10 +76,8 @@ SYSTEM_PROMPT = "\n".join([
 USER_TEMPLATE = "<<<ДОГОВОР\n{text}\nДОГОВОР>>>"
 
 
-class PaymentFieldAnswer(FieldAnswer):
+class PaymentFieldAnswer(ConflictFieldAnswer):
     """The model's answer for one field of the group, with the conflict flag."""
-
-    conflict: bool = False
 
 
 class PaymentAnswer(BaseModel):

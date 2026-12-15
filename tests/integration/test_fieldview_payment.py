@@ -30,8 +30,8 @@ def test_fields_view_has_thirteen_fields_payment_after_the_price(db, doc) -> Non
     view = load_fields(db, 1)
     names = [f.field for f in view.fields]
     assert names == list(DISPLAY_NAMES)
-    assert len(names) == 13
-    assert names[-5:] == [*PAYMENT_NAMES, "contract_end_date"]
+    assert len(names) == 16  # 13 -> 16 since feature 18 (rule «Тесты прошлых фич», а)
+    assert names[-8:-3] == [*PAYMENT_NAMES, "contract_end_date"]  # the terms fields follow
     assert names.index("payment_days") == names.index("currency") + 1
 
 
@@ -74,7 +74,7 @@ def test_contract_without_vat_rows_but_with_payment_rows_shows_ten_fields(db, do
     assert [f.field for f in view.fields] == [
         n for n in DISPLAY_NAMES if n not in ("vat_rate", "vat_amount", "currency")
     ]
-    assert len(view.fields) == 10
+    assert len(view.fields) == 13  # 10 -> 13 since feature 18 (rule «Тесты прошлых фич», а)
 
 
 def test_contract_without_any_group_rows_shows_six_fields(db, doc) -> None:

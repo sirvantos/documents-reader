@@ -102,7 +102,11 @@ def test_thirteen_statuses_of_a_clean_contract(cli, db, doc) -> None:
     _add_payment(db, doc)
     _check(cli)
     got = _statuses(db, doc)
-    assert {f: s for f, (s, _) in got.items()} == dict.fromkeys(EXTRACTED_NAMES, "accepted")
+    assert {f: s for f, (s, _) in got.items()} == {
+        **dict.fromkeys(EXTRACTED_NAMES, "accepted"),
+        **dict.fromkeys(("work_end_date", "warranty_works_months", "performance_security_amount"),
+                        "not_found"),
+    }
     for name in ("payment_days", "advance_share", "retention_share"):
         assert _checks(db, doc, name)["value_in_range"] == ("passed", None), name
     for name in PAYMENT_NAMES:
@@ -162,7 +166,7 @@ def test_statuses_of_the_previous_rules_version_are_recomputed(cli, db, doc) -> 
     db.execute("UPDATE field_status SET checks_version = '16.1' WHERE document_id = %s", (doc,))
     report = _check(cli)
     assert [d["document_id"] for d in report["documents"]] == [doc]
-    assert report["checks_version"] == "17.1"
+    assert report["checks_version"] == "18.1"
     assert {v for (v,) in db.execute(
         "SELECT DISTINCT checks_version FROM field_status WHERE document_id = %s", (doc,)
-    )} == {"17.1"}
+    )} == {"18.1"}

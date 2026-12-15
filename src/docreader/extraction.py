@@ -27,7 +27,6 @@ import psycopg
 
 from docreader import (
     extraction_groups,
-    extraction_payment_prompt,
     extraction_prompt,
     extraction_text,
     llm,
@@ -194,21 +193,36 @@ class SectionHead:
     title: str | None
 
 
-def group_section(
-    heads: Sequence[SectionHead], shown_end: int, pattern: re.Pattern[str]
-) -> tuple[int, int] | None:
-    """`[start, end)` of the first section whose title matches `pattern`, cut at the shown part;
-    None when there is none or it is shorter than `MIN_PRICE_SECTION_CHARS` (research R-2)."""
+def group_sections(
+    heads: Sequence[SectionHead],
+    shown_end: int,
+    pattern: re.Pattern[str],
+    limit: int | None,
+) -> list[tuple[int, int]]:
+    """`[start, end)` of the sections whose title matches `pattern`, in text order, cut at the
+    shown part (research R-2). Only the first `limit` matches by heading are taken (None = all);
+    those shorter than `MIN_PRICE_SECTION_CHARS` are dropped after that count, so a short match
+    uses up its place. Empty when there is none."""
     bounds = sorted((h for h in heads if h.kind in ("section", "tail")), key=lambda h: h.start)
+    matches: list[tuple[int, int]] = []
     for i, head in enumerate(bounds):
+        if limit is not None and len(matches) >= limit:
+            break
         if head.kind != "section" or not head.title or not pattern.search(head.title):
             continue
         end = bounds[i + 1].start if i + 1 < len(bounds) else shown_end
-        end = min(end, shown_end)
-        if end - head.start < MIN_PRICE_SECTION_CHARS:
-            return None
-        return head.start, end
-    return None
+        matches.append((head.start, min(end, shown_end)))
+    return [(start, end) for start, end in matches if end - start >= MIN_PRICE_SECTION_CHARS]
+
+
+def group_section(
+    heads: Sequence[SectionHead], shown_end: int, pattern: re.Pattern[str]
+) -> tuple[int, int] | None:
+    """`[start, end)` of the first section whose title matches `pattern`; None when there is none
+    or it is shorter than `MIN_PRICE_SECTION_CHARS` (research R-2).
+    `group_sections` with limit 1."""
+    sections = group_sections(heads, shown_end, pattern, 1)
+    return sections[0] if sections else None
 
 
 def price_section(heads: Sequence[SectionHead], shown_end: int) -> tuple[int, int] | None:
@@ -260,22 +274,25 @@ def _ask_group(
     """The fields of `group` (in its order) and the time of its requests, None when none
     was sent (research R-1, R-2).
 
-    The first request reads the group's section; when there is none, or that request found
-    none of the group's fields, one request over the whole shown text follows (at most
-    `MAX_GROUP_REQUESTS`). Every field goes through `verify.check_field`.
+    The first request reads the group's sections (up to `group.max_sections`, joined by a blank
+    line); when there are none, or that request found none of the group's fields, one request
+    over the whole shown text follows (at most `MAX_GROUP_REQUESTS`). Every field goes through
+    `verify.check_field`.
     """
     fields = group.fields
-    section = group_section(heads, index.shown_end, group.section_title)
-    inputs: list[tuple[int, int]] = [] if section is None else [section]
+    sections = group_sections(heads, index.shown_end, group.section_title, group.max_sections)
+    inputs: list[str] = []
+    if sections:
+        inputs.append("\n\n".join(index.text[start:end] for start, end in sections))
     too_long = _too_long(index, cfg)
     if too_long is None:
-        inputs.append((0, index.shown_end))
+        inputs.append(index.text[: index.shown_end])
     if not inputs:
         return verify.failed_results(too_long or "", fields), None
     seconds = 0.0
     results: list[FieldResult] = []
-    for start, end in inputs[:MAX_GROUP_REQUESTS]:
-        messages = group.prompt.build_messages(index.text[start:end])
+    for text in inputs[:MAX_GROUP_REQUESTS]:
+        messages = group.prompt.build_messages(text)
         started = time.monotonic()
         try:
             answer = client.extract(messages, group.answer)
@@ -292,9 +309,10 @@ def _ask_group(
         for spec in fields:
             field_answer = getattr(answer, spec.name)
             checked = verify.check_field(spec, field_answer, index)
-            # the model's own contradiction flag (payment group only, research R-6)
+            # the model's own contradiction flag (groups whose answer carries it; feature 17
+            # research R-6, feature 18 research R-1)
             flagged = (
-                isinstance(field_answer, extraction_payment_prompt.PaymentFieldAnswer)
+                isinstance(field_answer, extraction_prompt.ConflictFieldAnswer)
                 and field_answer.conflict
             )
             checked = verify.check_conflict(checked, flagged)

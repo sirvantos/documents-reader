@@ -57,7 +57,7 @@ def other_rows(db, doc: str) -> dict[str, dict[str, Any]]:
 def test_requests_go_prototype_then_vat_then_payment(cli, db, tmp_path, use_model) -> None:
     (doc,) = add_vat(cli, tmp_path / "in", "vat-base")
     model = extract(cli, use_model, doc, FOUND_DAYS)
-    assert model.kinds == ["prototype", "vat", "payment"]
+    assert model.kinds == ["prototype", "vat", "payment", "terms", "terms"]
 
 
 def test_first_payment_request_reads_the_payment_section(cli, db, tmp_path, use_model) -> None:
@@ -76,7 +76,7 @@ def test_nothing_found_in_the_section_asks_once_more_over_the_whole_text(
 ) -> None:
     (doc,) = add_vat(cli, tmp_path / "in", "vat-base")
     model = extract(cli, use_model, doc, payment(), FOUND_DAYS)
-    assert model.kinds == ["prototype", "vat", "payment", "payment"]
+    assert model.kinds == ["prototype", "vat", "payment", "payment", "terms", "terms"]
     first, second = model.payment_requests
     assert "ДОГОВОР ПОДРЯДА" not in first["messages"][1]["content"]
     assert "ДОГОВОР ПОДРЯДА" in second["messages"][1]["content"]
@@ -103,7 +103,7 @@ def test_payment_answer_leaves_prototype_and_vat_rows_alone(cli, db, tmp_path, u
 def test_refused_payment_request_is_not_repeated(cli, db, tmp_path, use_model) -> None:
     (doc,) = add_vat(cli, tmp_path / "in", "vat-base")
     model = extract(cli, use_model, doc, httpx2.Response(400, json={"error": "bad"}))
-    assert model.kinds == ["prototype", "vat", "payment"]
+    assert model.kinds == ["prototype", "vat", "payment", "terms", "terms"]
 
 
 def test_server_lost_on_the_payment_request_stops_the_run(cli, db, tmp_path, use_model) -> None:

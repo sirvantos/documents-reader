@@ -66,13 +66,17 @@ def test_counters_include_the_payment_fields(cli, db, tmp_path, use_model) -> No
     (doc,) = add_vat(cli, tmp_path / "in", "vat-base")
     report = run_extract(cli, use_model, doc, FOUND_DAYS)
     (item,) = report["documents"]
-    # prototype: 6 not found; vat: 3 found; payment: 1 found, 3 not found
-    assert (item["found"], item["not_found"], item["rejected"]) == (4, 9, 0)
+    # prototype: 6 not found; vat: 3 found; payment: 1 found, 3 not found;
+    # terms (feature 18): 3 not found
+    assert (item["found"], item["not_found"], item["rejected"]) == (4, 12, 0)
     assert sorted(item["not_found_fields"]) == sorted(
-        [*FIELD_NAMES, "payment_day_kind", "advance_share", "retention_share"]
+        [
+            *FIELD_NAMES, "payment_day_kind", "advance_share", "retention_share",
+            "work_end_date", "warranty_works_months", "performance_security_amount",
+        ]
     )
     assert report["totals"]["fields_found"] == 4
-    assert report["totals"]["fields_not_found"] == 9
+    assert report["totals"]["fields_not_found"] == 12
 
 
 def test_rejected_payment_field_is_counted_and_named(cli, db, tmp_path, use_model) -> None:
@@ -89,7 +93,7 @@ def test_text_line_names_payment_fields_by_label(cli, db, tmp_path, use_model) -
     (doc,) = add_vat(cli, tmp_path / "in", "vat-base")
     text = run_extract(cli, use_model, doc, FOUND_DAYS, as_json=False)
     first = text.splitlines()[0]
-    assert "найдено 4, не найдено 9" in first
+    assert "найдено 4, не найдено 12" in first
     for label in PAYMENT_LABELS:
         assert label in first
     assert "payment_day_kind" not in first

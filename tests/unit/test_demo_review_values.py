@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -58,3 +60,18 @@ def test_demo_values_cover_the_payment_group() -> None:
     assert 0 <= float(conn.updated["advance_share"]) <= 100
     assert 0 <= float(conn.updated["retention_share"]) <= 100
     assert set(conn.updated) <= set(EXTRACTED_NAMES)
+
+
+def test_demo_values_pass_the_terms_rules() -> None:
+    # feature 18 (T020): the group «Сроки и гарантия» gets values the rules of feature 18 accept
+    demo = _load()
+    conn = _FakeConn()
+    demo._make_values_parseable(conn, "D-0001", FIELD_NAMES)
+    terms = {"work_end_date", "warranty_works_months", "performance_security_amount"}
+    assert terms <= set(conn.updated)
+    assert terms <= set(EXTRACTED_NAMES)
+    # the demo set's contract end date (`names[5]`) is 2030-12-31
+    contract_end = date.fromisoformat(conn.updated[FIELD_NAMES[5]])
+    assert date.fromisoformat(conn.updated["work_end_date"]) <= contract_end
+    assert int(conn.updated["warranty_works_months"]) > 0
+    assert Decimal(conn.updated["performance_security_amount"]) > 0

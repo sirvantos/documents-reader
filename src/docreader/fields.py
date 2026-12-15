@@ -5,6 +5,7 @@ prototype, in catalog order. Feature 16 (specs/022-vat-currency-fields, research
 the group «НДС и валюта», extracted by its own request, and the explicit set of extracted
 fields: the prototype, then the group. `FIELD_NAMES` stays the six prototype names.
 Feature 17 (specs/023-payment-terms-fields) adds the group «Оплата» and the kind `number`.
+Feature 18 (specs/024-work-term-warranty) adds the group «Сроки и гарантия».
 
 `Result` must equal the CHECK on `field_value.result` in `0005_extraction.sql`; the
 extracted names must equal the CHECK on `field` of the latest field migration
@@ -80,8 +81,15 @@ PAYMENT_FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("retention_share", "гарантийное удержание", Kind.PERCENT),
 )
 
+# The group «Сроки и гарантия» (feature 18, specs/024-work-term-warranty): all optional.
+TERMS_FIELDS: tuple[FieldSpec, ...] = (
+    FieldSpec("work_end_date", "срок окончания работ", Kind.DATE),
+    FieldSpec("warranty_works_months", "гарантия на работы, месяцев", Kind.NUMBER),
+    FieldSpec("performance_security_amount", "обеспечение исполнения", Kind.AMOUNT),
+)
+
 # The fields of every group (extracted by a request of their own, after the prototype).
-GROUP_FIELDS: tuple[FieldSpec, ...] = VAT_FIELDS + PAYMENT_FIELDS
+GROUP_FIELDS: tuple[FieldSpec, ...] = VAT_FIELDS + PAYMENT_FIELDS + TERMS_FIELDS
 EXTRACTED_FIELDS: tuple[FieldSpec, ...] = PROTOTYPE_FIELDS + GROUP_FIELDS
 
 FIELD_NAMES: tuple[str, ...] = tuple(field.name for field in PROTOTYPE_FIELDS)
@@ -90,12 +98,14 @@ GROUP_NAMES: tuple[str, ...] = tuple(field.name for field in GROUP_FIELDS)
 EXTRACTED_NAMES: tuple[str, ...] = tuple(field.name for field in EXTRACTED_FIELDS)
 
 # The order of the catalog (`docs/field-catalog.md`), for showing the fields: the VAT group
-# stands next to the price, the payment group after it, before the dates.
+# stands next to the price, the payment group after it, before the dates; the terms group
+# follows the end date.
 DISPLAY_NAMES: tuple[str, ...] = (
     "contract_number", "customer_name_short", "contractor_name_short",
     "amount_without_vat", "vat_rate", "vat_amount", "amount_with_vat", "currency",
     "payment_days", "payment_day_kind", "advance_share", "retention_share",
-    "contract_end_date",
+    "contract_end_date", "work_end_date", "warranty_works_months",
+    "performance_security_amount",
 )
 
 _BY_NAME: dict[str, FieldSpec] = {field.name: field for field in EXTRACTED_FIELDS}

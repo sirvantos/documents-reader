@@ -74,6 +74,10 @@ def _make_values_parseable(
         # the group «Оплата» (feature 17): a term above zero days, shares within 0–100
         "payment_days": "30", "payment_day_kind": "календарных",
         "advance_share": "30", "retention_share": "5",
+        # the group «Сроки и гарантия» (feature 18): the work ends before the contract's end
+        # (2030-12-31), warranty 60 months, a performance security above zero
+        "work_end_date": "2030-06-30", "warranty_works_months": "60",
+        "performance_security_amount": "50000.00",
     }
     with conn.transaction():
         for field, value in normalized.items():

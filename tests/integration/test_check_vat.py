@@ -139,6 +139,8 @@ def test_nine_statuses_and_a_clean_contract(cli, db, docs) -> None:
     assert {f: s for f, (s, _) in got.items()} == {
         **dict.fromkeys(FIELD_NAMES + VAT_NAMES, "accepted"),
         **dict.fromkeys(payment, "not_found"),
+        **dict.fromkeys(("work_end_date", "warranty_works_months", "performance_security_amount"),
+                        "not_found"),
     }
     assert _checks(db, docs["vat-base"], "vat_amount")["vat_amount_matches"][0] == "passed"
     assert _checks(db, docs["vat-base"], "amount_with_vat")["with_vat_sum"][0] == "passed"
@@ -231,7 +233,7 @@ def test_statuses_of_the_old_rules_version_are_recomputed(cli, db, docs) -> None
     assert _checked(_check(cli)) == [doc]
     assert {v for (v,) in db.execute(
         "SELECT DISTINCT checks_version FROM field_status WHERE document_id = %s", (doc,)
-    )} == {"17.1"}
+    )} == {"18.1"}
 
 
 def test_new_group_rows_make_the_statuses_stale(cli, db, use_model, docs) -> None:
@@ -250,7 +252,10 @@ def test_contract_without_group_rows_keeps_six_statuses(cli, db, docs) -> None:
     )
     _check(cli)
     # the rows of the group «Оплата» (feature 17) stay, so their statuses stay too
-    assert set(_statuses(db, doc)) == {*FIELD_NAMES, *(s.name for s in PAYMENT_FIELDS)}
+    assert set(_statuses(db, doc)) == {
+        *FIELD_NAMES, *(s.name for s in PAYMENT_FIELDS),
+        "work_end_date", "warranty_works_months", "performance_security_amount",
+    }
     assert doc not in _checked(_check(cli))  # six statuses for six rows are up to date
 
 
@@ -331,7 +336,7 @@ def test_report_without_the_new_fields_in_the_gold(cli, db, docs, data_dir) -> N
     _check(cli)
     _load_gold(cli, data_dir, {docs["vat-base"]: {"contract_number": "№ В-01/2026"}})
     report = _report(cli)
-    assert report["checks_version"] == "17.1"
+    assert report["checks_version"] == "18.1"
 
 
 def test_report_counts_the_new_fields_in_the_gold(cli, db, docs, data_dir) -> None:

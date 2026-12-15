@@ -63,6 +63,13 @@ class FieldAnswer(BaseModel):
     clause: str | None = Field(default=None, description="Номер пункта как напечатан")
 
 
+class ConflictFieldAnswer(FieldAnswer):
+    """The model's answer for one field of a group whose prompt asks for the contradiction
+    flag (feature 18, research R-1); `extraction._ask_group` passes the flag on."""
+
+    conflict: bool = False
+
+
 class PartyAnswer(BaseModel):
     """The model's answer on a party other than the customer and the contractor."""
 

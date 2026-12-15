@@ -88,6 +88,15 @@ PAYMENT_NOT_FOUND = json.dumps(
     ensure_ascii=False,
 )
 
+# The answer of the group «Сроки и гарантия» (feature 18) when a test scripts none: nothing found.
+TERMS_NOT_FOUND = json.dumps(
+    {
+        name: {"found": False, "value": None, "quote": None, "clause": None}
+        for name in ("work_end_date", "warranty_works_months", "performance_security_amount")
+    },
+    ensure_ascii=False,
+)
+
 Answer = str | Exception | httpx2.Response
 
 
@@ -114,9 +123,17 @@ def is_payment_request(body: dict[str, Any]) -> bool:
     return _system_holds(body, extraction_payment_prompt.SYSTEM_PROMPT)
 
 
+def is_terms_request(body: dict[str, Any]) -> bool:
+    """A request of the group «Сроки и гарантия» (feature 18): its system message holds the
+    group's prompt."""
+    from docreader import extraction_terms_prompt
+
+    return _system_holds(body, extraction_terms_prompt.SYSTEM_PROMPT)
+
+
 def is_group_request(body: dict[str, Any]) -> bool:
     """A request of any field group, not of the prototype."""
-    return is_vat_request(body) or is_payment_request(body)
+    return is_vat_request(body) or is_payment_request(body) or is_terms_request(body)
 
 
 def _reply(answer: Answer) -> httpx2.Response:
@@ -142,7 +159,10 @@ class ScriptedModel:
 
     Requests of the group «Оплата» (feature 17) work the same way with `payment`,
     `payment_requests`, `PAYMENT_NOT_FOUND` and `strict_payment`. `kinds` lists every chat
-    request in order: "prototype", "vat" or "payment".
+    request in order: "prototype", "vat", "payment" or "terms".
+
+    Requests of the group «Сроки и гарантия» (feature 18) work the same way with `terms`,
+    `terms_requests`, `TERMS_NOT_FOUND` and `strict_terms`.
     """
 
     def __init__(
@@ -152,6 +172,8 @@ class ScriptedModel:
         strict_vat: bool = False,
         payment: tuple[Answer, ...] | list[Answer] = (),
         strict_payment: bool = False,
+        terms: tuple[Answer, ...] | list[Answer] = (),
+        strict_terms: bool = False,
         models_error: Exception | None = None,
     ) -> None:
         self._answers = list(answers)
@@ -159,10 +181,13 @@ class ScriptedModel:
         self._strict_vat = strict_vat
         self._payment = list(payment)
         self._strict_payment = strict_payment
+        self._terms = list(terms)
+        self._strict_terms = strict_terms
         self._models_error = models_error
         self.requests: list[dict[str, Any]] = []
         self.vat_requests: list[dict[str, Any]] = []
         self.payment_requests: list[dict[str, Any]] = []
+        self.terms_requests: list[dict[str, Any]] = []
         self.kinds: list[str] = []
         self.urls: list[str] = []
         self.transport = httpx2.MockTransport(self._handle)
@@ -175,6 +200,13 @@ class ScriptedModel:
 
     def add_payment(self, *answers: Answer) -> None:
         self._payment.extend(answers)
+
+    def add_terms(self, *answers: Answer) -> None:
+        self._terms.extend(answers)
+
+    @property
+    def remaining_terms(self) -> int:
+        return len(self._terms)
 
     @property
     def remaining(self) -> int:
@@ -204,6 +236,10 @@ class ScriptedModel:
                 self.kinds.append("payment")
                 self.payment_requests.append(body)
                 return _group_reply(self._payment, self._strict_payment, PAYMENT_NOT_FOUND)
+            if is_terms_request(body):
+                self.kinds.append("terms")
+                self.terms_requests.append(body)
+                return _group_reply(self._terms, self._strict_terms, TERMS_NOT_FOUND)
             self.kinds.append("prototype")
             self.requests.append(body)
             if not self._answers:
@@ -283,6 +319,7 @@ class RecordedModel:
         self.unknown_requests: list[str] = []
         self.vat_requests = 0
         self.payment_requests = 0
+        self.terms_requests = 0
         self.transport = httpx2.MockTransport(self._handle)
 
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
@@ -298,6 +335,10 @@ class RecordedModel:
             # the group «Оплата» (feature 17) has no recordings either (analyst's task T027)
             self.payment_requests += 1
             return _reply(PAYMENT_NOT_FOUND)
+        if is_terms_request(body):
+            # the group «Сроки и гарантия» (feature 18) has no recordings either
+            self.terms_requests += 1
+            return _reply(TERMS_NOT_FOUND)
         digest = request_sha256(body)
         answers = self._by_request.get(digest)
         if not answers:

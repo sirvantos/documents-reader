@@ -132,3 +132,21 @@ def test_price_section_is_group_section_with_price_pattern(
     records = heads(*rows)
     pattern = extraction._PRICE_TITLE
     assert price_section(records, 1500) == group_section(records, 1500, pattern)
+
+
+def test_short_first_match_does_not_fall_through_to_the_next_one() -> None:
+    # feature 18 (T007, research R-2): the wrappers keep limit=1 behaviour byte for byte
+    records = heads(
+        ("section", 100, "Оплата"),
+        ("section", 100 + MIN_PRICE_SECTION_CHARS - 1, "Платежи"),
+        ("section", 900, "Прочее"),
+    )
+    assert group_section(records, 1500, PAYMENT_TITLE) is None
+
+
+def test_group_section_equals_first_of_group_sections() -> None:
+    records = heads(
+        ("section", 100, "Оплата"), ("section", 400, "Платежи"), ("section", 800, "Прочее")
+    )
+    assert extraction.group_sections(records, 1500, PAYMENT_TITLE, 1) == [(100, 400)]
+    assert group_section(records, 1500, PAYMENT_TITLE) == (100, 400)

@@ -14,10 +14,11 @@ from typing import Protocol
 
 from pydantic import BaseModel
 
-from docreader import extraction_payment_prompt, extraction_vat_prompt
+from docreader import extraction_payment_prompt, extraction_terms_prompt, extraction_vat_prompt
 from docreader.extraction_payment_prompt import PaymentAnswer
+from docreader.extraction_terms_prompt import TermsAnswer
 from docreader.extraction_vat_prompt import VatAnswer
-from docreader.fields import PAYMENT_FIELDS, VAT_FIELDS, FieldSpec
+from docreader.fields import PAYMENT_FIELDS, TERMS_FIELDS, VAT_FIELDS, FieldSpec
 
 
 class GroupPrompt(Protocol):
@@ -41,6 +42,7 @@ class ExtractionGroup:
     prompt: GroupPrompt
     answer: type[BaseModel]  # the answer schema of `prompt`
     section_title: re.Pattern[str]
+    max_sections: int | None  # sections the first request reads (None = all; feature 18, R-2)
 
 
 VAT = ExtractionGroup(
@@ -52,6 +54,7 @@ VAT = ExtractionGroup(
     answer=VatAnswer,
     # the price section `extraction.price_section` reads (feature 16, research R-2)
     section_title=re.compile(r"(?<![а-яё])(?:цен|стоимост|расч[её]т)", re.IGNORECASE),
+    max_sections=1,
 )
 
 PAYMENT = ExtractionGroup(
@@ -63,6 +66,20 @@ PAYMENT = ExtractionGroup(
     answer=PaymentAnswer,
     # the payment section (feature 17, research R-2); «платёж» with ё too
     section_title=re.compile(r"(?<![а-яё])(?:оплат|плат[её]ж|расч[её]т)", re.IGNORECASE),
+    max_sections=1,
 )
 
-GROUPS: tuple[ExtractionGroup, ...] = (VAT, PAYMENT)
+TERMS = ExtractionGroup(
+    key="terms",
+    title="Сроки и гарантия",
+    prompt_label="сроков и гарантии",
+    fields=TERMS_FIELDS,
+    prompt=extraction_terms_prompt,
+    answer=TermsAnswer,
+    # the work term, the warranty and the performance security sections (feature 18, R-2);
+    # all of them are read, not only the first
+    section_title=re.compile(r"(?<![а-яё])(?:срок|гарант|обеспечени)", re.IGNORECASE),
+    max_sections=None,
+)
+
+GROUPS: tuple[ExtractionGroup, ...] = (VAT, PAYMENT, TERMS)

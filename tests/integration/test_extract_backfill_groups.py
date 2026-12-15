@@ -18,7 +18,7 @@ from psycopg import sql
 
 from docreader import decisions, extraction, pipeline
 from docreader.config import load_settings
-from docreader.extraction_groups import GROUPS, PAYMENT, VAT, ExtractionGroup
+from docreader.extraction_groups import GROUPS, PAYMENT, TERMS, VAT, ExtractionGroup
 from docreader.fields import EXTRACTED_NAMES, VAT_NAMES
 from docreader.fields import FIELD_NAMES as PROTOTYPE_NAMES
 from docreader.pipeline import ProcessRequest
@@ -101,7 +101,7 @@ def test_missing_payment_group_is_due_alone(db, full) -> None:
 
 
 def test_missing_groups_are_due_together_in_request_order(db, full) -> None:
-    _drop(db, full, PAYMENT, VAT)
+    _drop(db, full, PAYMENT, VAT, TERMS)
     assert extraction.backfill_due(db) == {full: list(GROUPS)}
 
 

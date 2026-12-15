@@ -158,7 +158,7 @@ def test_value_that_does_not_fit_its_kind_is_violated() -> None:
 def test_kind_valid_not_applied_without_a_value() -> None:
     got = check("kind_valid", doc(contract_end_date=NOT_FOUND))
     assert got["contract_end_date"] == RuleCheck(NOT_APPLIED, "no_value")
-    assert len(got) == 13  # the six prototype fields and the groups (features 16, 17)
+    assert len(got) == 16  # the six prototype fields and the groups (features 16, 17, 18)
     assert got["currency"] == RuleCheck(NOT_APPLIED, "no_value")  # no group rows yet
 
 
@@ -201,7 +201,8 @@ def test_words_equal_to_the_roubles_pass() -> None:
     got = check("amount_words", doc())
     assert got == {"amount_without_vat": RuleCheck(PASSED, None),
                    "amount_with_vat": RuleCheck(PASSED, None),
-                   "vat_amount": RuleCheck(NOT_APPLIED, "no_value")}
+                   "vat_amount": RuleCheck(NOT_APPLIED, "no_value"),
+                   "performance_security_amount": RuleCheck(NOT_APPLIED, "no_value")}
 
 
 def test_words_that_differ_are_violated() -> None:
@@ -312,7 +313,7 @@ EXEMPT_RATE = found("не облагается", "0", "НДС не облага�
 def test_checks_version() -> None:
     from docreader.checks import CHECKS_VERSION
 
-    assert CHECKS_VERSION == "17.1"
+    assert CHECKS_VERSION == "18.1"
 
 
 def test_registry_has_the_new_rules() -> None:

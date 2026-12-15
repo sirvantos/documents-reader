@@ -60,3 +60,21 @@ def test_evaluation_covers_the_payment_fields_by_extraction() -> None:
 
     assert evaluation.EXTRACTED_NAMES == EXTRACTED_NAMES
     assert {f.name for f in PAYMENT_FIELDS} <= set(evaluation.EXTRACTED_NAMES)
+
+
+def test_evaluation_covers_the_terms_fields_by_extraction() -> None:
+    from docreader import evaluation
+    from docreader.fields import EXTRACTED_NAMES, TERMS_FIELDS
+
+    assert evaluation.EXTRACTED_NAMES == EXTRACTED_NAMES
+    assert {f.name for f in TERMS_FIELDS} <= set(evaluation.EXTRACTED_NAMES)
+
+
+@pytest.mark.parametrize(
+    "module", ["fieldview", "docview", "evaluation", "checks_eval", "verify", "checks"]
+)
+def test_no_module_keeps_a_hand_made_list_of_the_terms_group(module: str) -> None:
+    text = source(module)
+    assert "TERMS_NAMES" not in text
+    # `checks` names the field once, as its own bounds in the per-field `_RANGES` (not a group list)
+    assert '"warranty_works_months"' not in text or module == "checks"

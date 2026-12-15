@@ -61,7 +61,7 @@ def test_every_rule_is_caught_somewhere(db, checked) -> None:  # type: ignore[no
     # of feature 17 is caught in test_check_payment.py (no payment values are found here)
     assert rules - caught == {
         "kind_valid", "vat_amount_matches", "with_vat_sum", "vat_rate_listed", "currency_rub",
-        "value_in_range",
+        "value_in_range", "work_end_before_contract_end",
     }
 
 
